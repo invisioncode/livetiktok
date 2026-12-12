@@ -1,0 +1,14 @@
+node_modules/
+dist/
+build/
+coverage/
+.wrangler/
+.dev.vars
+.env
+.env.local
+.env.*.local
+.expo/
+ios/
+android/
+*.log
+apps/api/worker-configuration.d.ts

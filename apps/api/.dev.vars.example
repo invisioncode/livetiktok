@@ -1,0 +1,6 @@
+SFU_APP_ID=replace-with-staging-sfu-app-id
+SFU_APP_SECRET=replace-with-staging-sfu-app-secret
+TURN_KEY_ID=
+TURN_KEY_API_TOKEN=
+JWT_SECRET=dev-only-change-before-staging-32-chars!!
+ROOM_TOKEN_SECRET=dev-only-room-secret-change-me-32!!

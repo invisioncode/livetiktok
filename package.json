@@ -1,0 +1,23 @@
+{
+  "name": "tiktok-live-platform",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "test:unit": "npm --workspace=@tiktok-live/media-protocol run test",
+    "test:workers": "npm --workspace=@tiktok-live/api run test",
+    "test": "npm run test:unit && npm run test:workers",
+    "build:feasibility": "npm --workspace=@tiktok-live/feasibility-web run build",
+    "dev:api": "npm --workspace=@tiktok-live/api run dev",
+    "dev:feasibility": "npm --workspace=@tiktok-live/feasibility-web run dev"
+  },
+  "devDependencies": {
+    "typescript": "^5.8.3",
+    "vitest": "^4.1.0"
+  }
+}
