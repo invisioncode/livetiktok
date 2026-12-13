@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { MediaPublication } from "@tiktok-live/shared-types";
+import { validatePublicApiBaseUrl, type MediaPublication } from "@tiktok-live/shared-types";
 import {
   SerializedSessionQueue,
   StaleAttemptError,
@@ -282,5 +282,24 @@ describe("computeSubscriptionDelta", () => {
     expect(delta.toAdd.map((t) => t.trackName)).toEqual(["g2-mic"]);
     expect(delta.toRemove.map((t) => t.mid)).toEqual(["1"]);
     expect(delta.toUpdate).toEqual([{ mid: "0", preferredRid: "h" }]);
+  });
+});
+
+describe("validatePublicApiBaseUrl", () => {
+  it("allows localhost fallback in development but rejects missing, localhost, HTTP, and placeholder URLs in staging/production", () => {
+    expect(validatePublicApiBaseUrl(undefined, "development")).toEqual({
+      valid: true,
+      normalizedUrl: "http://localhost:8787",
+      error: null,
+    });
+    expect(validatePublicApiBaseUrl(undefined, "production").valid).toBe(false);
+    expect(validatePublicApiBaseUrl("http://localhost:8787", "production").valid).toBe(false);
+    expect(validatePublicApiBaseUrl("http://api.livetiktok.com", "staging").valid).toBe(false);
+    expect(validatePublicApiBaseUrl("https://api.livetiktok.example", "production").valid).toBe(false);
+    expect(validatePublicApiBaseUrl("https://api.livetiktok.app/", "production")).toEqual({
+      valid: true,
+      normalizedUrl: "https://api.livetiktok.app",
+      error: null,
+    });
   });
 });

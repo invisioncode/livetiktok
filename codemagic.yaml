@@ -7,7 +7,8 @@
 #   without billing enabled, you can switch Android workflows' `instance_type` to `mac_mini_m2`.
 #
 # Required Environment Group (`livetiktok_mobile_env`):
-# - EXPO_PUBLIC_API_BASE_URL (e.g. https://api-staging.your-domain.workers.dev)
+# - EXPO_PUBLIC_API_BASE_URL (e.g. https://api-staging.your-domain.workers.dev or https://api.your-domain.com)
+#   Optional override: EXPO_PUBLIC_APP_ENV (`development` | `staging` | `production`), defaulted per workflow below.
 # Never put backend secrets (SFU_APP_SECRET, TURN_KEY_API_TOKEN, JWT_SECRET, ROOM_TOKEN_SECRET) here.
 
 workflows:
@@ -19,6 +20,8 @@ workflows:
       ubuntu: 24.04
       node: 24.14.1
       java: 17
+      vars:
+        EXPO_PUBLIC_APP_ENV: "development"
       groups:
         - livetiktok_mobile_env
     triggering:
@@ -66,11 +69,14 @@ workflows:
       java: 17
       android_signing:
         - livetiktok_android_keystore
+      vars:
+        EXPO_PUBLIC_APP_ENV: "staging"
       groups:
         - livetiktok_mobile_env
     scripts:
-      - name: Install monorepo dependencies from root
+      - name: Validate staging API URL & install monorepo dependencies
         script: |
+          node -e "const u=process.env.EXPO_PUBLIC_API_BASE_URL||''; if(!/^https:\/\/(?!localhost\b|127\.0\.0\.1\b)/.test(u)||u.includes('.example')){console.error('Invalid EXPO_PUBLIC_API_BASE_URL for staging/preview:',u);process.exit(1);}"
           node -v
           java -version
           npm ci
@@ -107,11 +113,14 @@ workflows:
       java: 17
       android_signing:
         - livetiktok_android_keystore
+      vars:
+        EXPO_PUBLIC_APP_ENV: "production"
       groups:
         - livetiktok_mobile_env
     scripts:
-      - name: Install monorepo dependencies from root
+      - name: Validate production API URL & install monorepo dependencies
         script: |
+          node -e "const u=process.env.EXPO_PUBLIC_API_BASE_URL||''; if(!/^https:\/\/(?!localhost\b|127\.0\.0\.1\b)/.test(u)||u.includes('.example')||u.includes('staging')){console.error('Invalid EXPO_PUBLIC_API_BASE_URL for production:',u);process.exit(1);}"
           node -v
           java -version
           npm ci
@@ -159,6 +168,7 @@ workflows:
         bundle_identifier: com.livetiktok.app
       vars:
         BUNDLE_ID: "com.livetiktok.app"
+        EXPO_PUBLIC_APP_ENV: "development"
       groups:
         - livetiktok_mobile_env
     scripts:
@@ -220,11 +230,13 @@ workflows:
         bundle_identifier: com.livetiktok.app
       vars:
         BUNDLE_ID: "com.livetiktok.app"
+        EXPO_PUBLIC_APP_ENV: "staging"
       groups:
         - livetiktok_mobile_env
     scripts:
-      - name: Install monorepo dependencies from root
+      - name: Validate staging API URL & install monorepo dependencies
         script: |
+          node -e "const u=process.env.EXPO_PUBLIC_API_BASE_URL||''; if(!/^https:\/\/(?!localhost\b|127\.0\.0\.1\b)/.test(u)||u.includes('.example')){console.error('Invalid EXPO_PUBLIC_API_BASE_URL for staging/preview:',u);process.exit(1);}"
           node -v
           xcodebuild -version
           npm ci
@@ -281,12 +293,14 @@ workflows:
         bundle_identifier: com.livetiktok.app
       vars:
         BUNDLE_ID: "com.livetiktok.app"
+        EXPO_PUBLIC_APP_ENV: "production"
         # Optional: set APP_STORE_APP_ID in livetiktok_mobile_env to auto-increment build number from TestFlight
       groups:
         - livetiktok_mobile_env
     scripts:
-      - name: Install monorepo dependencies from root
+      - name: Validate production API URL & install monorepo dependencies
         script: |
+          node -e "const u=process.env.EXPO_PUBLIC_API_BASE_URL||''; if(!/^https:\/\/(?!localhost\b|127\.0\.0\.1\b)/.test(u)||u.includes('.example')||u.includes('staging')){console.error('Invalid EXPO_PUBLIC_API_BASE_URL for production:',u);process.exit(1);}"
           node -v
           xcodebuild -version
           npm ci

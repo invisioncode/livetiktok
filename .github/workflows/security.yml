@@ -1,0 +1,137 @@
+name: Security
+
+on:
+  push:
+    branches:
+      - main
+      - develop
+  pull_request:
+    branches:
+      - main
+      - develop
+  schedule:
+    - cron: "17 3 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  gitleaks:
+    name: Gitleaks Secret Scan
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout full history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Run Gitleaks secret & git history scan
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITLEAKS_LICENSE: ${{ secrets.GITLEAKS_LICENSE }}
+
+  codeql:
+    name: CodeQL
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@v3
+        with:
+          languages: javascript-typescript
+          queries: security-and-quality
+
+      - name: Autobuild
+        uses: github/codeql-action/autobuild@v3
+
+      - name: Perform CodeQL Analysis & Upload SARIF
+        uses: github/codeql-action/analyze@v3
+        with:
+          category: "/language:javascript-typescript"
+
+  dependency-review:
+    name: Dependency Review
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Review PR dependencies for CVEs & licenses
+        uses: actions/dependency-review-action@v4
+        with:
+          fail-on-severity: high
+          deny-licenses: GPL-2.0, GPL-3.0, LGPL-2.0, LGPL-3.0, AGPL-3.0
+
+  npm-audit:
+    name: npm Audit
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22.19.0"
+          cache: npm
+
+      - name: Audit package-lock.json (severity report, read-only)
+        run: |
+          npm audit --json > npm-audit-report.json || true
+          node -e '
+            const fs = require("node:fs");
+            const data = JSON.parse(fs.readFileSync("npm-audit-report.json", "utf8"));
+            const v = data.metadata?.vulnerabilities || {};
+            const summary = {
+              critical: v.critical || 0,
+              high: v.high || 0,
+              medium: v.moderate || 0,
+              low: v.low || 0,
+              info: v.info || 0,
+              total: v.total || 0,
+            };
+            console.log("npm audit severity summary:", JSON.stringify(summary));
+            const rows = Object.entries(data.vulnerabilities || {}).map(([pkg, info]) => ({
+              package: pkg,
+              severity: info.severity === "moderate" ? "medium" : info.severity,
+              direct: Boolean(info.isDirect),
+              range: info.range || "-",
+            }));
+            console.table(rows);
+            if (process.env.GITHUB_STEP_SUMMARY) {
+              fs.appendFileSync(
+                process.env.GITHUB_STEP_SUMMARY,
+                `## npm audit Summary (Read-Only)\n\n- **Critical:** ${summary.critical}\n- **High:** ${summary.high}\n- **Medium (Moderate):** ${summary.medium}\n- **Low:** ${summary.low}\n- **Total:** ${summary.total}\n`,
+              );
+            }
+            if (summary.critical > 0) {
+              console.error(`Failing: detected ${summary.critical} critical vulnerability(ies) in package-lock.json.`);
+              process.exit(1);
+            }
+          '
+
+      - name: Upload npm audit JSON report
+        uses: actions/upload-artifact@v4
+        with:
+          name: npm-audit-report
+          if-no-files-found: error
+          path: npm-audit-report.json

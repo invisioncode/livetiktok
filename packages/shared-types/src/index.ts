@@ -445,3 +445,80 @@ export const UpdateGuardrailsBodySchema = z.object({
   budgetWarningGb: z.number().min(10).max(100000).optional(),
   budgetHardCapGb: z.number().min(10).max(100000).optional(),
 });
+
+export const AdminBootstrapBodySchema = z.object({
+  username: z
+    .string()
+    .trim()
+    .min(3)
+    .max(32)
+    .regex(/^[a-zA-Z0-9_.-]+$/, "Username may only contain letters, numbers, _, ., -"),
+  email: z.string().trim().email().max(120),
+  password: z.string().min(12).max(128),
+  displayName: z.string().trim().min(1).max(64),
+});
+
+export type AppDeploymentEnvironment = "development" | "staging" | "production";
+
+export interface ApiUrlValidationResult {
+  valid: boolean;
+  normalizedUrl: string;
+  error: string | null;
+}
+
+export function validatePublicApiBaseUrl(
+  rawUrl: string | undefined,
+  envMode: AppDeploymentEnvironment,
+): ApiUrlValidationResult {
+  const trimmed = (rawUrl ?? "").trim().replace(/\/+$/, "");
+  if (!trimmed) {
+    if (envMode === "development") {
+      return { valid: true, normalizedUrl: "http://localhost:8787", error: null };
+    }
+    return {
+      valid: false,
+      normalizedUrl: "",
+      error: `Missing API base URL for ${envMode} build. Configure EXPO_PUBLIC_API_BASE_URL / VITE_API_BASE_URL.`,
+    };
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return { valid: false, normalizedUrl: trimmed, error: `Invalid API URL: "${trimmed}"` };
+  }
+
+  const host = parsed.hostname.toLowerCase();
+  const isLocalHost = host === "localhost" || host === "127.0.0.1" || host === "10.0.2.2";
+  const isPlaceholder = host.endsWith(".example") || host.includes("replace-with");
+
+  if (envMode !== "development") {
+    if (isLocalHost) {
+      return {
+        valid: false,
+        normalizedUrl: trimmed,
+        error: `Localhost API URL ("${trimmed}") is forbidden in ${envMode} builds.`,
+      };
+    }
+    if (parsed.protocol !== "https:") {
+      return {
+        valid: false,
+        normalizedUrl: trimmed,
+        error: `${envMode} API URL must use HTTPS ("${trimmed}").`,
+      };
+    }
+  } else if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    return { valid: false, normalizedUrl: trimmed, error: "API URL must use http:// or https://" };
+  }
+
+  if (isPlaceholder) {
+    return {
+      valid: false,
+      normalizedUrl: trimmed,
+      error: `Placeholder hostname detected in API URL ("${trimmed}").`,
+    };
+  }
+
+  return { valid: true, normalizedUrl: trimmed, error: null };
+}

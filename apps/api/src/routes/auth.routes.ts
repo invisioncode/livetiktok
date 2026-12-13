@@ -216,6 +216,17 @@ export async function handleAuthAndUserRoutes(
   }
 
   if (method === "POST" && path === "/api/v1/auth/refresh") {
+    const clientIp = request.headers.get("CF-Connecting-IP") ?? "local";
+    const allowed = await enforceKvRateLimit(
+      env,
+      `rl:refresh:${clientIp}:${Math.floor(Date.now() / 60_000)}`,
+      30,
+      120,
+    );
+    if (!allowed) {
+      return errorJson(request, env, 429, "RATE_LIMITED", "Too many token refresh attempts", requestId);
+    }
+
     const body = await parseBody(request, RefreshBodySchema);
     if (!body.ok) {
       return errorJson(request, env, body.status ?? 400, "VALIDATION_ERROR", body.message, requestId);

@@ -4,6 +4,7 @@ import { useState } from "react";
 import { Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from "react-native";
 import { useAuth } from "../../src/context/AuthContext";
 import { ensureStageMediaPermissions } from "../../src/media/native-webrtc-engine";
+import { usePreview } from "../../src/preview/PreviewContext";
 import { mobileApi } from "../../src/services/api";
 import { COLORS, RADII, SPACING } from "../../src/theme/tokens";
 
@@ -11,6 +12,7 @@ const CATEGORIES: RoomCategory[] = ["chat", "music", "gaming", "talk", "creative
 
 export default function CreateLiveScreen() {
   const { apiBaseUrl, accessToken, defaultPolicy } = useAuth();
+  const { demoMode, createDemoRoom } = usePreview();
   const [title, setTitle] = useState("My Multi-Guest Live");
   const [category, setCategory] = useState<RoomCategory>("chat");
   const [stageCapacity, setStageCapacity] = useState(6);
@@ -22,6 +24,10 @@ export default function CreateLiveScreen() {
   const [error, setError] = useState<string | null>(null);
 
   const handleCheckPermissions = async () => {
+    if (demoMode) {
+      setPermState("Camera: Granted (Demo Preview Sim) | Mic: Granted (Demo Preview Sim)");
+      return;
+    }
     try {
       const res = await ensureStageMediaPermissions();
       setPermState(
@@ -33,7 +39,28 @@ export default function CreateLiveScreen() {
   };
 
   const handleGoLive = async () => {
-    if (!accessToken || !title.trim()) return;
+    if (!title.trim()) return;
+    if (demoMode) {
+      const created = createDemoRoom({
+        title: title.trim(),
+        category,
+        stageCapacity,
+        audienceSubscriptionPolicy: policy,
+      });
+      router.push({
+        pathname: "/room/[roomId]",
+        params: {
+          roomId: created.room_id,
+          roomToken: "demo-preview-token",
+          role: "HOST",
+          autoPublish: "1",
+          initialAudioMuted: micOn ? "0" : "1",
+          initialVideoMuted: cameraOn ? "0" : "1",
+        },
+      });
+      return;
+    }
+    if (!accessToken) return;
     try {
       setBusy(true);
       setError(null);

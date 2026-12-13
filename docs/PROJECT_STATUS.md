@@ -1,7 +1,7 @@
 # Project Status — LiveTikTok Multi-Guest Livestream Platform
 
 **Last Updated:** 2026-12-13  
-**Current Status:** Engineering Implementation Complete Across All Codebase Layers (Backend, Media Engine, Mobile 8-Screen App, Admin Console, Docs); Live Cloudflare SFU Staging & Physical Device Builds Blocked on External Credentials/Tooling
+**Current Status:** Engineering Hardening Complete (`P0` Codebase Gaps Fixed); **NOT PRODUCTION READY** — Blocked on External Cloudflare Staging Provisioning, Codemagic Signing Credentials, and Live Real-Media Acceptance Tests ([PRODUCTION_READINESS.md](file:///e:/tiktok/docs/PRODUCTION_READINESS.md))
 
 ---
 
@@ -9,16 +9,18 @@
 
 | Phase | Scope | Status | Verification Evidence |
 | :--- | :--- | :--- | :--- |
-| **Phase 0** | Baseline Repo & Toolchain Audit | **COMPLETE** | Prioritized defects logged in [KNOWN_ISSUES.md](file:///e:/tiktok/docs/KNOWN_ISSUES.md) |
-| **Phase 1** | SFU Delta Signaling, Per-Session Locks, Recovery & Client Lifecycle | **COMPLETE (Workers Runtime Verified; Live SFU Pending Creds)** | `test:unit` **9/9**; `sfu-delta-and-scale.test.ts` proves `0` redundant SFU calls, `RENEGOTIATION_PENDING` lock, `tracks/close`, `1+5` publishers + `20` viewers across `2` isolated rooms |
-| **Phase 2** | Workers API, 14-Table D1 Schema/Migrations, PBKDF2 Auth, R2, KV Discovery, Moderation & Admin APIs | **COMPLETE** | `apps/api/migrations/0001_initial.sql`; `test:workers` **18/18** passed across 6 files |
-| **Phase 3** | Full 8-Screen Expo Router Mobile App & Android/iOS Native Build Prep | **COMPLETE (Typecheck + Metro Export + Android CNG Validated; Binary Builds Pending EAS/SDK)** | `mobile typecheck` exit `0`; `expo export --platform web` (`813 modules`); `expo prebuild --clean --no-install` generated & verified `AndroidManifest.xml` & `build.gradle`; `eas.json` APK/AAB/iOS profiles ready |
-| **Phase 4** | Authenticated Admin Dashboard (`apps/admin`) | **COMPLETE** | `build:admin` exit `0` (`28 modules`, `235.76 kB`); protected `/api/v1/admin/*` tested (`401`/`403`/audit logs/kill-switch) |
-| **Phase 5** | Security Audit, Hardening & Cost Guardrails | **COMPLETE (Local Automated + Static Scans)** | Strict CORS allowlist, `256 KB` payload cap (`413`), KV auth rate limits, `0` client secret leaks; [SECURITY_AUDIT.md](file:///e:/tiktok/docs/SECURITY_AUDIT.md) & [COST_MODEL.md](file:///e:/tiktok/docs/COST_MODEL.md) |
-| **Phase 6** | Deployment Runbook, Rollback & Final Acceptance Package | **COMPLETE (Pending Live Staging/Device Sign-off)** | [DEPLOYMENT.md](file:///e:/tiktok/docs/DEPLOYMENT.md), [TEST_RESULTS.md](file:///e:/tiktok/docs/TEST_RESULTS.md), [staging-media-proof.mjs](file:///e:/tiktok/scripts/staging-media-proof.mjs) |
+| **Phase 0 & 1 Audit** | Baseline & Production Gap Analysis | **COMPLETE** | [FINAL_GAP_ANALYSIS.md](file:///e:/tiktok/docs/FINAL_GAP_ANALYSIS.md), [PRODUCTION_TASKS.md](file:///e:/tiktok/docs/PRODUCTION_TASKS.md), [ACCEPTANCE_CRITERIA.md](file:///e:/tiktok/docs/ACCEPTANCE_CRITERIA.md) |
+| **Phase 2 (Mobile Hardening)** | Native `expo-secure-store` token persistence (`storage.ts`), async session restore & refresh rotation (`AuthContext.tsx`), strict `EXPO_PUBLIC_API_BASE_URL` / `EXPO_PUBLIC_APP_ENV` validation (`env.ts`, `shared-types`) | **COMPLETE** | `npm --workspace=@tiktok-live/mobile run typecheck` exit `0`; `test:unit` checks `validatePublicApiBaseUrl`; Metro web export `827 modules` |
+| **Phase 3 (Cloudflare Config)** | Staging/production preflight validator & resource isolation checks | **COMPLETE (Local Preflight Verified; Remote IDs Pending)** | [verify-deploy-config.mjs](file:///e:/tiktok/scripts/verify-deploy-config.mjs) detects placeholder D1/KV IDs, `.example` domains, localhost/wildcard CORS, staging-in-prod collisions |
+| **Phase 4 (API Hardening)** | Upgraded `/health` (D1/KV/R2/SFU/TURN/secrets checks without leaks), KV rate limits on `/auth/refresh`, `REQUIRE_CF_ACCESS` perimeter check, one-time D1 `POST /api/v1/admin/bootstrap`, production `dev-token` block | **COMPLETE (Workers Runtime Verified)** | `test:workers` **19/19** passed across 6 files (including [admin-and-security-hardening.test.ts](file:///e:/tiktok/apps/api/test/admin-and-security-hardening.test.ts)) |
+| **Phase 5 (Web Admin & Feasibility)** | Strict `VITE_API_BASE_URL` / `VITE_APP_ENV`, dev-token UI hidden outside local dev, Admin Guardrails form, `.env.example` + Vite types | **COMPLETE (Build Verified; Pages Deploy Pending)** | `build:admin` (`39 modules`) & `build:feasibility` (`45 modules`) pass strict `tsc --noEmit && vite build` |
+| **Phase 6 (Codemagic CI/CD)** | 6 workflows (`android-development`, `android-preview`, `android-production`, `ios-development`, `ios-preview`, `ios-production`) with root `npm ci`, `EXPO_PUBLIC_APP_ENV`, URL checks, Expo prebuild, WebRTC permissions & signing hooks | **COMPLETE (YAML + Android Prebuild Verified; Runner Builds Pending)** | Validated YAML syntax + `expo prebuild --platform android --clean --no-install` (`expo-secure-store` + `react-native-webrtc` linked); [CODEMAGIC_SETUP.md](file:///e:/tiktok/docs/CODEMAGIC_SETUP.md) |
+| **Phase 7 (Real Media Acceptance)** | Live Cloudflare Realtime SFU + TURN protocol (`1+5` publishers, `20` viewers, `2+` rooms, Wi-Fi->4G/5G, forced `relay` TURN, `RTCStatsReport` template) | **NOT EXECUTED (Blocked Externally)** | Protocol documented in [REAL_MEDIA_ACCEPTANCE.md](file:///e:/tiktok/docs/REAL_MEDIA_ACCEPTANCE.md); awaits staging deploy & physical APK/IPA binaries |
+| **Phase 8 & 9 (Ops & Readiness)** | D1 backup/Time Travel, migration/rollback, Cloudflare observability, egress guardrails, kill-switch, incident & compliance runbook, readiness verdict | **COMPLETE** | [OPERATIONS_RUNBOOK.md](file:///e:/tiktok/docs/OPERATIONS_RUNBOOK.md), [DEPLOYMENT.md](file:///e:/tiktok/docs/DEPLOYMENT.md), [PRODUCTION_READINESS.md](file:///e:/tiktok/docs/PRODUCTION_READINESS.md) |
 
 ---
 
-## 2. External Blockers Preventing Live Staging / Physical Binary Sign-Off
-1. **Cloudflare Realtime SFU & TURN Staging Credentials (`EXT-001`):** Needed in `apps/api/.dev.vars` or Wrangler staging secrets to test real WebRTC against `rtc.live.cloudflare.com`.
-2. **Android SDK / JDK & Apple / EAS Credentials (`EXT-002`):** Required to compile `.apk` / `.aab` / `.ipa` binaries and run physical iPhone & Android WebRTC tests.
+## 2. External Blockers Preventing Live Staging / Production Sign-Off
+1. **Cloudflare Account & Realtime Credentials (`EXT-001`):** `wrangler whoami` unauthenticated; real staging/production D1/KV/R2 IDs, hostnames, and `SFU_*` / `TURN_*` / `JWT_*` / `ROOM_TOKEN_*` secrets are not yet provisioned.
+2. **Codemagic Signing & Mobile Build Execution (`EXT-002`):** Android release keystore (`livetiktok_android_keystore`) and paid Apple Developer / App Store Connect API Key (`livetiktok_app_store_connect`) must be connected on Codemagic to produce real signed `.apk`, `.aab`, and `.ipa` binaries.
+3. **Physical Device Live Media Execution (`EXT-003`):** Real Cloudflare SFU `1+5+20` multi-room testing on physical Android + iOS hardware cannot run until Blockers #1 and #2 are completed.

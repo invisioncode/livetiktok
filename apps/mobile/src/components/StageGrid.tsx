@@ -1,8 +1,10 @@
 import type { StageMember } from "@tiktok-live/shared-types";
-import { Pressable, StyleSheet, Text, View } from "react-native";
+import { Platform, Pressable, StyleSheet, Text, View } from "react-native";
 import type { NativeRemoteStreamEntry } from "../media/native-webrtc-engine";
 import { COLORS, RADII, SPACING } from "../theme/tokens";
 import { VideoSurface } from "./VideoSurface";
+
+const MOCK_CAM_BACKDROPS = ["#1b2238", "#271b38", "#162d30", "#2f1e26", "#1d2a3d", "#242438"];
 
 export type StageLayoutMode = "spotlight" | "grid";
 
@@ -14,6 +16,7 @@ export function StageGrid(props: {
   localStream: { url: string; webStream?: unknown } | null;
   remoteStreams: NativeRemoteStreamEntry[];
   canModerate: boolean;
+  demoMode?: boolean;
   onSelectSpotlight?: (userId: string) => void;
 }) {
   const activeMembers = props.stageMembers.filter((m) => m.state !== "DEMOTING");
@@ -62,6 +65,25 @@ export function StageGrid(props: {
                 style={styles.video}
                 mirror={isSelf}
               />
+            ) : props.demoMode && Platform.OS === "web" && !isVideoOff ? (
+              <View
+                style={[
+                  styles.avatarFallback,
+                  { backgroundColor: MOCK_CAM_BACKDROPS[index % MOCK_CAM_BACKDROPS.length] },
+                ]}
+              >
+                <View style={styles.mockCamTag}>
+                  <Text style={styles.mockCamTagText}>MOCK CAM · 540p</Text>
+                </View>
+                <View style={styles.avatarCircle}>
+                  <Text style={styles.avatarInitial}>
+                    {member.display_name.slice(0, 1).toUpperCase()}
+                  </Text>
+                </View>
+                <Text style={styles.camOffLabel}>
+                  {isSelf ? "Local Preview Sim" : "Simulated Stage Feed"}
+                </Text>
+              </View>
             ) : (
               <View style={styles.avatarFallback}>
                 <View style={styles.avatarCircle}>
@@ -154,6 +176,15 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
+  mockCamTag: {
+    backgroundColor: "rgba(37, 244, 238, 0.14)",
+    borderWidth: 1,
+    borderColor: "rgba(37, 244, 238, 0.35)",
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: RADII.full,
+  },
+  mockCamTagText: { color: COLORS.accentCyan, fontSize: 9, fontWeight: "800" },
   avatarInitial: { color: COLORS.textPrimary, fontSize: 20, fontWeight: "700" },
   camOffLabel: { color: COLORS.textSecondary, fontSize: 11 },
   topRow: {

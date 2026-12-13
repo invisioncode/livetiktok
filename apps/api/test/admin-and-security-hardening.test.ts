@@ -1,5 +1,7 @@
 import { env, SELF } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import worker from "../src/index.js";
+import type { AppEnv } from "../src/env.js";
 import { applyTestMigrations, createRoom, getDevToken, joinRoom, mockSfuFetch, publishSampleStageMedia } from "./helpers.js";
 
 describe("Phase 4/5 Admin RBAC, Moderation, Guardrails & Security Hardening", () => {
@@ -156,5 +158,125 @@ describe("Phase 4/5 Admin RBAC, Moderation, Guardrails & Security Hardening", ()
       body: JSON.stringify({ userId: "u", displayName: huge }),
     });
     expect(bigRes.status).toBe(413);
+  });
+
+  it("reports D1/KV/R2/SFU/TURN health booleans without leaking secrets, enforces production dev-token block, and runs safe one-time admin bootstrap", async () => {
+    await env.DB.prepare("UPDATE users SET deleted_at = ? WHERE system_role = 'ADMIN'").bind(Date.now()).run();
+    const healthRes = await SELF.fetch("http://localhost/health");
+    expect(healthRes.status).toBe(200);
+    const healthText = await healthRes.text();
+    expect(healthText).not.toContain("test-sfu-secret-never-leak");
+    expect(healthText).not.toContain("test-turn-secret-never-leak");
+    const healthJson = JSON.parse(healthText) as {
+      ok: boolean;
+      checks: {
+        d1: boolean;
+        kv: boolean;
+        r2: boolean;
+        sfuConfigured: boolean;
+        turnConfigured: boolean;
+        secretsConfigured: boolean;
+      };
+    };
+    expect(healthJson.ok).toBe(true);
+    expect(healthJson.checks).toEqual({
+      d1: true,
+      kv: true,
+      r2: true,
+      sfuConfigured: true,
+      turnConfigured: true,
+      secretsConfigured: true,
+    });
+
+    // Simulate production Worker environment directly
+    const prodEnv: AppEnv = {
+      ...(env as unknown as AppEnv),
+      ENVIRONMENT: "production",
+      ADMIN_BOOTSTRAP_SECRET: "prod-bootstrap-secret-xyz-123",
+      REQUIRE_CF_ACCESS: "true",
+    };
+    const fakeCtx = { waitUntil: () => undefined, passThroughOnException: () => undefined } as unknown as ExecutionContext;
+
+    // 1. /dev/token MUST return 404 in production
+    const prodDevAttempt = await worker.fetch(
+      new Request("https://api.example/api/v1/dev/token", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ userId: "attacker", displayName: "Attacker", systemRole: "ADMIN" }),
+      }),
+      prodEnv,
+      fakeCtx,
+    );
+    expect(prodDevAttempt.status).toBe(404);
+
+    // 2. CF Access header required when REQUIRE_CF_ACCESS=true
+    const noCfHeader = await worker.fetch(
+      new Request("https://api.example/api/v1/admin/overview"),
+      prodEnv,
+      fakeCtx,
+    );
+    expect(noCfHeader.status).toBe(403);
+
+    // 3. One-time ADMIN bootstrap succeeds with valid bootstrap secret + CF Access header, then locks permanently
+    const bootWrong = await worker.fetch(
+      new Request("https://api.example/api/v1/admin/bootstrap", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Cf-Access-Authenticated-User-Email": "ops@livetiktok.app",
+          "X-Admin-Bootstrap-Secret": "wrong-secret",
+        },
+        body: JSON.stringify({
+          username: "rootadmin",
+          email: "rootadmin@livetiktok.app",
+          password: "VeryStrongAdminPassword#2026",
+          displayName: "Root Admin",
+        }),
+      }),
+      prodEnv,
+      fakeCtx,
+    );
+    expect(bootWrong.status).toBe(403);
+
+    const bootOk = await worker.fetch(
+      new Request("https://api.example/api/v1/admin/bootstrap", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Cf-Access-Authenticated-User-Email": "ops@livetiktok.app",
+          "X-Admin-Bootstrap-Secret": "prod-bootstrap-secret-xyz-123",
+        },
+        body: JSON.stringify({
+          username: "rootadmin",
+          email: "rootadmin@livetiktok.app",
+          password: "VeryStrongAdminPassword#2026",
+          displayName: "Root Admin",
+        }),
+      }),
+      prodEnv,
+      fakeCtx,
+    );
+    expect(bootOk.status).toBe(201);
+
+    // Second bootstrap attempt MUST fail 409 ADMIN_ALREADY_EXISTS
+    const bootReplay = await worker.fetch(
+      new Request("https://api.example/api/v1/admin/bootstrap", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Cf-Access-Authenticated-User-Email": "ops@livetiktok.app",
+          "X-Admin-Bootstrap-Secret": "prod-bootstrap-secret-xyz-123",
+        },
+        body: JSON.stringify({
+          username: "secondadmin",
+          email: "second@livetiktok.app",
+          password: "VeryStrongAdminPassword#2026",
+          displayName: "Second Admin",
+        }),
+      }),
+      prodEnv,
+      fakeCtx,
+    );
+    expect(bootReplay.status).toBe(409);
   });
 });

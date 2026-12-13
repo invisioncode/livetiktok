@@ -1,10 +1,15 @@
 import {
+  AdminBootstrapBodySchema,
   ReviewReportBodySchema,
   UpdateGuardrailsBodySchema,
   UpdateUserStatusBodySchema,
 } from "@tiktok-live/shared-types";
+import { hashPassword } from "../auth/password.js";
+import { sha256Hex } from "../auth/tokens.js";
 import {
   createNotification,
+  createRegisteredUser,
+  getUserProfile,
   recordModerationAction,
   syncLiveRoomMetrics,
   writeAuditLog,
@@ -31,6 +36,84 @@ export async function handleAdminRoutes(
 ): Promise<Response | null> {
   if (!path.startsWith("/api/v1/admin")) {
     return null;
+  }
+
+  // Optional Cloudflare Access enforcement for Zero Trust perimeter
+  if (env.REQUIRE_CF_ACCESS === "true") {
+    const cfEmail = request.headers.get("Cf-Access-Authenticated-User-Email");
+    if (!cfEmail) {
+      return errorJson(
+        request,
+        env,
+        403,
+        "CF_ACCESS_REQUIRED",
+        "Cloudflare Access authenticated identity required",
+        requestId,
+      );
+    }
+  }
+
+  // Safe one-time first-ADMIN bootstrap (only enabled when ADMIN_BOOTSTRAP_SECRET is set and 0 ADMINs exist)
+  if (method === "POST" && path === "/api/v1/admin/bootstrap") {
+    if (!env.ADMIN_BOOTSTRAP_SECRET) {
+      return errorJson(request, env, 404, "NOT_FOUND", "Admin bootstrap is not enabled", requestId);
+    }
+    const provided = request.headers.get("X-Admin-Bootstrap-Secret") ?? "";
+    const [expectedHash, providedHash] = await Promise.all([
+      sha256Hex(env.ADMIN_BOOTSTRAP_SECRET),
+      sha256Hex(provided),
+    ]);
+    if (expectedHash !== providedHash || !provided) {
+      return errorJson(request, env, 403, "FORBIDDEN", "Invalid bootstrap secret", requestId);
+    }
+
+    const existingAdmin = await env.DB.prepare(
+      "SELECT COUNT(*) AS cnt FROM users WHERE system_role = 'ADMIN' AND deleted_at IS NULL",
+    ).first<{ cnt: number }>();
+    if ((existingAdmin?.cnt ?? 0) > 0) {
+      return errorJson(
+        request,
+        env,
+        409,
+        "ADMIN_ALREADY_EXISTS",
+        "Initial ADMIN already exists; bootstrap is permanently locked",
+        requestId,
+      );
+    }
+
+    const body = await parseBody(request, AdminBootstrapBodySchema);
+    if (!body.ok) {
+      return errorJson(request, env, body.status ?? 400, "VALIDATION_ERROR", body.message, requestId);
+    }
+
+    const userId = crypto.randomUUID();
+    const passwordHash = await hashPassword(body.data.password);
+    try {
+      await createRegisteredUser(env.DB, {
+        userId,
+        username: body.data.username,
+        email: body.data.email,
+        passwordHash,
+        displayName: body.data.displayName,
+        systemRole: "ADMIN",
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (/unique/i.test(msg)) {
+        return errorJson(request, env, 409, "USER_EXISTS", "Username or email already exists", requestId);
+      }
+      throw err;
+    }
+
+    await writeAuditLog(env.DB, {
+      actorUserId: userId,
+      action: "ADMIN_BOOTSTRAP",
+      targetType: "user",
+      targetId: userId,
+      metadata: { username: body.data.username.toLowerCase() },
+    });
+    const user = await getUserProfile(env.DB, userId);
+    return jsonResponse(request, env, 201, { user }, requestId);
   }
 
   const auth = await requireAdminAuth(request, env);

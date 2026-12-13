@@ -1,5 +1,17 @@
-import type { RoomStateSnapshot } from "@tiktok-live/shared-types";
+import {
+  validatePublicApiBaseUrl,
+  type AppDeploymentEnvironment,
+  type RoomStateSnapshot,
+} from "@tiktok-live/shared-types";
 import { useCallback, useEffect, useState } from "react";
+
+function getAdminEnv(): AppDeploymentEnvironment {
+  const raw = String(import.meta.env.VITE_APP_ENV ?? "").trim().toLowerCase();
+  if (raw === "development" || raw === "staging" || raw === "production") {
+    return raw;
+  }
+  return import.meta.env.PROD ? "production" : "development";
+}
 
 interface OverviewResponse {
   health: { ok: boolean; environment: string; ts: number };
@@ -72,7 +84,12 @@ interface AuditLogRow {
 type AdminTab = "overview" | "rooms" | "users" | "reports" | "audit";
 
 export function App() {
-  const [apiBaseUrl, setApiBaseUrl] = useState("http://localhost:8787");
+  const appEnv = getAdminEnv();
+  const initialValidation = validatePublicApiBaseUrl(import.meta.env.VITE_API_BASE_URL, appEnv);
+  const allowDevAdminLogin = import.meta.env.DEV && appEnv === "development";
+
+  const [apiBaseUrl, setApiBaseUrl] = useState(initialValidation.normalizedUrl);
+  const [configError, setConfigError] = useState<string | null>(initialValidation.error);
   const [token, setToken] = useState<string | null>(null);
   const [adminName, setAdminName] = useState("");
   const [identifier, setIdentifier] = useState("");
@@ -81,6 +98,11 @@ export function App() {
   const [error, setError] = useState<string | null>(null);
 
   const [overview, setOverview] = useState<OverviewResponse | null>(null);
+  const [maxRoomsInput, setMaxRoomsInput] = useState("50");
+  const [maxViewersInput, setMaxViewersInput] = useState("500");
+  const [maxStageInput, setMaxStageInput] = useState("6");
+  const [budgetWarnInput, setBudgetWarnInput] = useState("500");
+  const [budgetCapInput, setBudgetCapInput] = useState("950");
   const [rooms, setRooms] = useState<AdminRoomRow[]>([]);
   const [inspectedRoom, setInspectedRoom] = useState<RoomStateSnapshot | null>(null);
   const [users, setUsers] = useState<AdminUserRow[]>([]);
@@ -113,6 +135,11 @@ export function App() {
       if (tab === "overview") {
         const res = await adminFetch<OverviewResponse>("/api/v1/admin/overview");
         setOverview(res);
+        setMaxRoomsInput(String(res.guardrails.maxActiveRooms));
+        setMaxViewersInput(String(res.guardrails.maxViewersPerRoom));
+        setMaxStageInput(String(res.guardrails.maxStageCapacity));
+        setBudgetWarnInput(String(res.guardrails.budgetWarningGb));
+        setBudgetCapInput(String(res.guardrails.budgetHardCapGb));
       } else if (tab === "rooms") {
         const res = await adminFetch<{ rooms: AdminRoomRow[] }>("/api/v1/admin/rooms");
         setRooms(res.rooms);
@@ -137,6 +164,12 @@ export function App() {
   }, [refreshData]);
 
   async function handleLogin() {
+    const check = validatePublicApiBaseUrl(apiBaseUrl, appEnv);
+    if (!check.valid) {
+      setConfigError(check.error);
+      return;
+    }
+    setConfigError(null);
     try {
       setError(null);
       const res = await adminFetch<{
@@ -158,6 +191,7 @@ export function App() {
   }
 
   async function handleDevAdminLogin() {
+    if (!allowDevAdminLogin) return;
     try {
       setError(null);
       const res = await adminFetch<{
@@ -182,16 +216,40 @@ export function App() {
     return (
       <div style={{ maxWidth: 420, margin: "72px auto", padding: 24, background: "#14161f", borderRadius: 12, border: "1px solid #272b3f" }}>
         <h2 style={{ marginTop: 0 }}>LiveTikTok Admin Console</h2>
-        <p style={{ color: "#94a3b8", fontSize: 13 }}>Authenticated ADMIN session required.</p>
-        {error && <div style={{ background: "#451a1a", color: "#fca5a5", padding: 10, borderRadius: 8, marginBottom: 12, fontSize: 13 }}>{error}</div>}
+        <p style={{ color: "#94a3b8", fontSize: 13 }}>
+          Environment: <strong>{appEnv}</strong> · Protected by Worker RBAC & Cloudflare Access.
+        </p>
+        {(configError || error) && (
+          <div style={{ background: "#451a1a", color: "#fca5a5", padding: 10, borderRadius: 8, marginBottom: 12, fontSize: 13 }}>
+            {configError ?? error}
+          </div>
+        )}
         <div style={{ display: "grid", gap: 10 }}>
-          <input value={apiBaseUrl} onChange={(e) => setApiBaseUrl(e.target.value)} placeholder="API Base URL" style={inputStyle} />
+          <input
+            value={apiBaseUrl}
+            disabled={appEnv !== "development"}
+            onChange={(e) => {
+              setApiBaseUrl(e.target.value);
+              const check = validatePublicApiBaseUrl(e.target.value, appEnv);
+              setConfigError(check.valid ? null : check.error);
+            }}
+            placeholder="API Base URL (HTTPS)"
+            style={inputStyle}
+          />
           <input value={identifier} onChange={(e) => setIdentifier(e.target.value)} placeholder="Admin email or username" style={inputStyle} />
           <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Password" style={inputStyle} />
-          <button onClick={() => void handleLogin()} style={primaryBtn}>Sign In (ADMIN)</button>
-          <button onClick={() => void handleDevAdminLogin()} style={secondaryBtn}>
-            Local Dev Admin Token (Dev Only)
+          <button
+            disabled={Boolean(configError) || !identifier || !password}
+            onClick={() => void handleLogin()}
+            style={primaryBtn}
+          >
+            Sign In (ADMIN)
           </button>
+          {allowDevAdminLogin && (
+            <button onClick={() => void handleDevAdminLogin()} style={secondaryBtn}>
+              Local Dev Admin Token (Dev Only)
+            </button>
+          )}
         </div>
       </div>
     );
@@ -240,7 +298,7 @@ export function App() {
             <p style={{ color: "#94a3b8", fontSize: 13 }}>
               Environment: <strong>{overview.health.environment}</strong> | Free tier allowance: 1,000 GB/mo shared SFU+TURN egress
             </p>
-            <div style={{ display: "flex", gap: 12, flexWrap: "wrap", alignItems: "center" }}>
+            <div style={{ display: "flex", gap: 12, flexWrap: "wrap", alignItems: "center", marginBottom: 14 }}>
               <button
                 style={overview.guardrails.admissionDisabled ? primaryBtn : dangerBtn}
                 onClick={() =>
@@ -253,8 +311,47 @@ export function App() {
                 {overview.guardrails.admissionDisabled ? "Resume New Sessions (Clear Kill-Switch)" : "Activate Emergency Admission Kill-Switch"}
               </button>
               <span style={{ fontSize: 13, color: "#cbd5e1" }}>
-                Limits: maxActiveRooms={overview.guardrails.maxActiveRooms} · maxViewersPerRoom={overview.guardrails.maxViewersPerRoom} · maxStageCapacity={overview.guardrails.maxStageCapacity}
+                Current: maxActiveRooms={overview.guardrails.maxActiveRooms} · maxViewersPerRoom={overview.guardrails.maxViewersPerRoom} · maxStageCapacity={overview.guardrails.maxStageCapacity}
               </span>
+            </div>
+            <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "flex-end" }}>
+              <label style={{ fontSize: 12, display: "grid", gap: 4 }}>
+                Max Active Rooms
+                <input style={inputStyle} type="number" value={maxRoomsInput} onChange={(e) => setMaxRoomsInput(e.target.value)} />
+              </label>
+              <label style={{ fontSize: 12, display: "grid", gap: 4 }}>
+                Max Viewers / Room
+                <input style={inputStyle} type="number" value={maxViewersInput} onChange={(e) => setMaxViewersInput(e.target.value)} />
+              </label>
+              <label style={{ fontSize: 12, display: "grid", gap: 4 }}>
+                Max Stage Capacity
+                <input style={inputStyle} type="number" value={maxStageInput} onChange={(e) => setMaxStageInput(e.target.value)} />
+              </label>
+              <label style={{ fontSize: 12, display: "grid", gap: 4 }}>
+                Budget Warn (GB)
+                <input style={inputStyle} type="number" value={budgetWarnInput} onChange={(e) => setBudgetWarnInput(e.target.value)} />
+              </label>
+              <label style={{ fontSize: 12, display: "grid", gap: 4 }}>
+                Budget Hard Cap (GB)
+                <input style={inputStyle} type="number" value={budgetCapInput} onChange={(e) => setBudgetCapInput(e.target.value)} />
+              </label>
+              <button
+                style={primaryBtn}
+                onClick={() =>
+                  void adminFetch("/api/v1/admin/guardrails", {
+                    method: "PUT",
+                    body: JSON.stringify({
+                      maxActiveRooms: Number(maxRoomsInput),
+                      maxViewersPerRoom: Number(maxViewersInput),
+                      maxStageCapacity: Number(maxStageInput),
+                      budgetWarningGb: Number(budgetWarnInput),
+                      budgetHardCapGb: Number(budgetCapInput),
+                    }),
+                  }).then(refreshData)
+                }
+              >
+                Save Limits
+              </button>
             </div>
           </div>
         </div>

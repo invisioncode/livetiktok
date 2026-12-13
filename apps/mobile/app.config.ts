@@ -32,6 +32,7 @@ const config: ExpoConfig = {
   },
   plugins: [
     "expo-router",
+    "expo-secure-store",
     [
       "@config-plugins/react-native-webrtc",
       {

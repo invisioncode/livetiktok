@@ -24,16 +24,60 @@ export default {
     try {
       if (method === "GET" && path === "/health") {
         let d1Ok = true;
-        try {
-          await env.DB.prepare("SELECT 1").first();
-        } catch {
-          d1Ok = false;
-        }
+        let kvOk = true;
+        let r2Ok = true;
+
+        await Promise.all([
+          env.DB.prepare("SELECT 1")
+            .first()
+            .catch(() => {
+              d1Ok = false;
+            }),
+          env.CONFIG_KV.get("health:probe").catch(() => {
+            kvOk = false;
+          }),
+          env.MEDIA_BUCKET.list({ limit: 1 }).catch(() => {
+            r2Ok = false;
+          }),
+        ]);
+
+        const isDev = env.ENVIRONMENT === "development" || env.ENVIRONMENT === "test";
+        const sfuConfigured = Boolean(
+          env.SFU_APP_ID &&
+            env.SFU_APP_SECRET &&
+            !/replace-with/i.test(env.SFU_APP_ID) &&
+            !/replace-with/i.test(env.SFU_APP_SECRET),
+        );
+        const turnConfigured = Boolean(
+          env.TURN_KEY_ID &&
+            env.TURN_KEY_API_TOKEN &&
+            !/replace-with/i.test(env.TURN_KEY_ID) &&
+            !/replace-with/i.test(env.TURN_KEY_API_TOKEN),
+        );
+        const secretsConfigured = Boolean(
+          env.JWT_SECRET &&
+            env.ROOM_TOKEN_SECRET &&
+            (isDev || (!/dev-only/i.test(env.JWT_SECRET) && !/dev-only/i.test(env.ROOM_TOKEN_SECRET))),
+        );
+
+        const bindingsHealthy = d1Ok && kvOk && r2Ok;
         response = jsonResponse(
           request,
           env,
-          200,
-          { ok: true, environment: env.ENVIRONMENT, service: "tiktok-live-api", d1Ok },
+          bindingsHealthy ? 200 : 503,
+          {
+            ok: bindingsHealthy,
+            environment: env.ENVIRONMENT,
+            service: "tiktok-live-api",
+            checks: {
+              d1: d1Ok,
+              kv: kvOk,
+              r2: r2Ok,
+              sfuConfigured,
+              turnConfigured,
+              secretsConfigured,
+            },
+          },
           requestId,
         );
       } else {

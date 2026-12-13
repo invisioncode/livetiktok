@@ -1,0 +1,137 @@
+name: Mobile UI Preview
+
+on:
+  push:
+    branches:
+      - main
+      - develop
+    paths:
+      - "apps/mobile/**"
+      - "packages/**"
+      - ".github/workflows/mobile-preview.yml"
+      - "package.json"
+      - "package-lock.json"
+  pull_request:
+    branches:
+      - main
+      - develop
+    paths:
+      - "apps/mobile/**"
+      - "packages/**"
+      - ".github/workflows/mobile-preview.yml"
+      - "package.json"
+      - "package-lock.json"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mobile-preview-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  expo-web-preview:
+    name: Expo Web UI Preview
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22.19.0"
+          cache: npm
+
+      - name: Install dependencies (npm ci)
+        run: npm ci
+
+      - name: Typecheck Mobile workspace
+        run: npm --workspace=@tiktok-live/mobile run typecheck
+
+      - name: Validate Expo config & preserve native WebRTC plugins
+        working-directory: apps/mobile
+        run: |
+          node -e '
+            const { execSync } = require("node:child_process");
+            const raw = execSync("npx expo config --type prebuild --json", { encoding: "utf8" });
+            const cfg = JSON.parse(raw.slice(raw.indexOf("{")));
+            if (cfg.ios?.bundleIdentifier !== "com.livetiktok.app") {
+              throw new Error("Unexpected ios.bundleIdentifier: " + cfg.ios?.bundleIdentifier);
+            }
+            if (cfg.android?.package !== "com.livetiktok.app") {
+              throw new Error("Unexpected android.package: " + cfg.android?.package);
+            }
+            const serializedPlugins = JSON.stringify(cfg.plugins || []);
+            if (!serializedPlugins.includes("@config-plugins/react-native-webrtc")) {
+              throw new Error("Missing @config-plugins/react-native-webrtc plugin");
+            }
+            if (!serializedPlugins.includes("expo-secure-store")) {
+              throw new Error("Missing expo-secure-store plugin");
+            }
+            console.log("Expo config validated cleanly for com.livetiktok.app with native WebRTC + SecureStore plugins.");
+          '
+
+      - name: Export Expo Web UI Preview (Demo / Non-Production)
+        working-directory: apps/mobile
+        env:
+          EXPO_PUBLIC_APP_ENV: development
+          EXPO_PUBLIC_UI_PREVIEW: "true"
+        run: npx expo export --platform web --output-dir dist
+
+      - name: Verify exported Expo Router routes & guard against secret leaks
+        working-directory: apps/mobile
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const path = require("node:path");
+            if (!fs.existsSync("dist/index.html")) throw new Error("Missing dist/index.html");
+            const jsDir = "dist/_expo/static/js/web";
+            const files = fs.existsSync(jsDir) ? fs.readdirSync(jsDir) : [];
+            const requiredRoutes = [
+              "login-",
+              "register-",
+              "index-",
+              "create-",
+              "notifications-",
+              "profile-",
+              "settings-",
+              "[roomId]-",
+            ];
+            for (const prefix of requiredRoutes) {
+              if (!files.some((f) => f.startsWith(prefix) && f.endsWith(".js"))) {
+                throw new Error("Missing exported web route chunk for prefix: " + prefix);
+              }
+            }
+            const forbiddenNeedles = [
+              "SFU_APP_SECRET",
+              "TURN_KEY_API_TOKEN",
+              "ROOM_TOKEN_SECRET",
+              "JWT_SECRET",
+              "ADMIN_BOOTSTRAP_SECRET",
+              "CLOUDFLARE_API_TOKEN",
+            ];
+            for (const f of files) {
+              const content = fs.readFileSync(path.join(jsDir, f), "utf8");
+              for (const needle of forbiddenNeedles) {
+                if (content.includes(needle)) {
+                  throw new Error(`Forbidden backend secret reference ${needle} in ${f}`);
+                }
+              }
+            }
+            console.log("Verified all 8 Expo Router web route bundles and zero client secret leaks:", files.length, "JS bundles.");
+            if (process.env.GITHUB_STEP_SUMMARY) {
+              fs.appendFileSync(
+                process.env.GITHUB_STEP_SUMMARY,
+                "### Mobile UI Preview Web Bundle\n\n> Note: Artifact `mobile-ui-preview-web` is a static **Expo Web UI preview bundle only** (NOT an Android APK/AAB or iOS IPA native binary).\n",
+              );
+            }
+          '
+
+      - name: Upload Expo Web UI Preview artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: mobile-ui-preview-web
+          if-no-files-found: error
+          path: apps/mobile/dist

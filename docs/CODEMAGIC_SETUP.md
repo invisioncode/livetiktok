@@ -38,7 +38,7 @@ Mở **App settings** -> **Environment variables** -> tạo Group tên **`liveti
 
 | Biến | Bắt buộc? | Ví dụ / Mô tả |
 | :--- | :--- | :--- |
-| `EXPO_PUBLIC_API_BASE_URL` | **Có** | URL Worker API đang chạy (VD: `https://tiktok-live-api-staging.<subdomain>.workers.dev`). Giá trị fallback trong code là `http://localhost:8787` (chỉ hoạt động khi dev local). |
+| `EXPO_PUBLIC_API_BASE_URL` | **Có** | URL Worker API đang chạy (VD: `https://tiktok-live-api-staging.<subdomain>.workers.dev`). Các workflow `preview`/`production` validate chặt HTTPS (cấm `localhost`/`.example`), còn `EXPO_PUBLIC_APP_ENV` được set sẵn trong từng workflow của [codemagic.yaml](file:///e:/tiktok/codemagic.yaml). |
 | `APP_STORE_APP_ID` | Tùy chọn | Numeric App ID trong App Store Connect -> General -> App Information (nếu muốn workflow `ios-production` tự tăng `CFBundleVersion` theo TestFlight). |
 
 *Không thêm bất kỳ secret backend nào vào group này.*

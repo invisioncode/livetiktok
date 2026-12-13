@@ -3,15 +3,22 @@ import { router } from "expo-router";
 import { useCallback, useEffect, useState } from "react";
 import { FlatList, Pressable, RefreshControl, StyleSheet, Text, View } from "react-native";
 import { useAuth } from "../../src/context/AuthContext";
+import { usePreview } from "../../src/preview/PreviewContext";
 import { mobileApi } from "../../src/services/api";
 import { COLORS, RADII, SPACING } from "../../src/theme/tokens";
 
 export default function NotificationsScreen() {
   const { apiBaseUrl, accessToken } = useAuth();
+  const { demoMode, demoNotifications, markDemoNotificationRead } = usePreview();
   const [items, setItems] = useState<UserNotificationItem[]>([]);
   const [refreshing, setRefreshing] = useState(false);
 
   const load = useCallback(async () => {
+    if (demoMode) {
+      setItems(demoNotifications);
+      setRefreshing(false);
+      return;
+    }
     if (!accessToken) return;
     try {
       const res = await mobileApi.listNotifications(apiBaseUrl, accessToken);
@@ -21,13 +28,28 @@ export default function NotificationsScreen() {
     } finally {
       setRefreshing(false);
     }
-  }, [apiBaseUrl, accessToken]);
+  }, [apiBaseUrl, accessToken, demoMode, demoNotifications]);
 
   useEffect(() => {
     void load();
   }, [load]);
 
   const handleOpen = async (item: UserNotificationItem) => {
+    if (demoMode) {
+      markDemoNotificationRead(item.id);
+      if (item.room_id) {
+        router.push({
+          pathname: "/room/[roomId]",
+          params: {
+            roomId: item.room_id,
+            roomToken: "demo-preview-token",
+            role: item.kind === "STAGE_INVITATION" ? "GUEST" : "VIEWER",
+            autoPublish: item.kind === "STAGE_INVITATION" ? "1" : "0",
+          },
+        });
+      }
+      return;
+    }
     if (accessToken && !item.read_at) {
       await mobileApi.markNotificationRead(apiBaseUrl, accessToken, item.id).catch(() => undefined);
       setItems((prev) => prev.map((n) => (n.id === item.id ? { ...n, read_at: Date.now() } : n)));

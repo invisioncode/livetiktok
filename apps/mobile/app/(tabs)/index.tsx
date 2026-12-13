@@ -12,6 +12,7 @@ import {
   View,
 } from "react-native";
 import { useAuth } from "../../src/context/AuthContext";
+import { usePreview } from "../../src/preview/PreviewContext";
 import { mobileApi } from "../../src/services/api";
 import { COLORS, RADII, SPACING } from "../../src/theme/tokens";
 
@@ -26,6 +27,7 @@ const CATEGORIES: Array<{ id: "all" | RoomCategory; label: string }> = [
 
 export default function DiscoveryFeedScreen() {
   const { apiBaseUrl, accessToken, user } = useAuth();
+  const { demoMode, demoRooms } = usePreview();
   const [rooms, setRooms] = useState<LiveRoomListing[]>([]);
   const [query, setQuery] = useState("");
   const [category, setCategory] = useState<"all" | RoomCategory>("all");
@@ -37,6 +39,20 @@ export default function DiscoveryFeedScreen() {
   const loadRooms = useCallback(async () => {
     try {
       setError(null);
+      if (demoMode) {
+        const needle = query.trim().toLowerCase();
+        const filtered = demoRooms.filter((r) => {
+          if (category !== "all" && r.category !== category) return false;
+          if (!needle) return true;
+          return (
+            r.title.toLowerCase().includes(needle) ||
+            r.host_display_name.toLowerCase().includes(needle) ||
+            r.host_username.toLowerCase().includes(needle)
+          );
+        });
+        setRooms(filtered);
+        return;
+      }
       const res = await mobileApi.listLiveRooms(apiBaseUrl, {
         q: query.trim() || undefined,
         category,
@@ -49,14 +65,30 @@ export default function DiscoveryFeedScreen() {
       setLoading(false);
       setRefreshing(false);
     }
-  }, [apiBaseUrl, query, category]);
+  }, [apiBaseUrl, query, category, demoMode, demoRooms]);
 
   useEffect(() => {
     void loadRooms();
   }, [loadRooms]);
 
   const joinByRoomId = async (targetRoomId: string) => {
-    if (!accessToken || !user) return;
+    if (!user) return;
+    if (demoMode) {
+      const cleanId = targetRoomId.trim() || "demo-room-1";
+      const found = demoRooms.find((r) => r.room_id === cleanId);
+      const role = found?.host_user_id === user.user_id ? "HOST" : "VIEWER";
+      router.push({
+        pathname: "/room/[roomId]",
+        params: {
+          roomId: cleanId,
+          roomToken: "demo-preview-token",
+          role,
+          autoPublish: role === "HOST" ? "1" : "0",
+        },
+      });
+      return;
+    }
+    if (!accessToken) return;
     try {
       setError(null);
       const joined = await mobileApi.joinRoom(apiBaseUrl, accessToken, targetRoomId.trim());
@@ -104,6 +136,13 @@ export default function DiscoveryFeedScreen() {
         ))}
       </View>
 
+      {demoMode && (
+        <View style={{ backgroundColor: "rgba(180, 83, 9, 0.22)", borderWidth: 1, borderColor: "#f59e0b", borderRadius: 8, paddingHorizontal: 10, paddingVertical: 6 }}>
+          <Text style={{ color: "#fcd34d", fontSize: 11, fontWeight: "700" }}>
+            MOCK DATA · Demo Live Rooms (no Cloudflare API required)
+          </Text>
+        </View>
+      )}
       {error && <Text style={styles.errorText}>{error}</Text>}
 
       {loading ? (

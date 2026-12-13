@@ -2,13 +2,16 @@ import { Link, router } from "expo-router";
 import { useState } from "react";
 import { Platform, Pressable, SafeAreaView, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { useAuth } from "../../src/context/AuthContext";
+import { usePreview } from "../../src/preview/PreviewContext";
 import { COLORS, RADII, SPACING } from "../../src/theme/tokens";
 
 export default function LoginScreen() {
-  const { apiBaseUrl, setApiBaseUrl, login, devQuickSignIn } = useAuth();
-  const [identifier, setIdentifier] = useState("");
-  const [password, setPassword] = useState("");
+  const { allowDevAuth, apiBaseUrl, apiUrlError, envMode, setApiBaseUrl, login, devQuickSignIn } = useAuth();
+  const { previewAllowed, demoMode, setDemoMode, updateDemoUser, demoUser } = usePreview();
+  const [identifier, setIdentifier] = useState(demoMode ? demoUser.username : "");
+  const [password, setPassword] = useState(demoMode ? "DemoPass#123" : "");
   const [devUserId, setDevUserId] = useState(`tester-${Math.floor(Math.random() * 900 + 100)}`);
+  const [urlDraft, setUrlDraft] = useState(apiBaseUrl);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -47,15 +50,36 @@ export default function LoginScreen() {
         {Platform.OS === "web" && (
           <View style={styles.notice}>
             <Text style={styles.noticeText}>
-              Web preview mode — native mobile camera & audio routing run in Expo Development Builds.
+              {demoMode
+                ? "MOCK MODE active — Demo preview works offline without Cloudflare API."
+                : "Web preview mode — native mobile camera & audio routing run in Expo Development Builds."}
             </Text>
           </View>
         )}
 
-        {error && <Text style={styles.errorBox}>{error}</Text>}
+        {!demoMode && (apiUrlError || error) && <Text style={styles.errorBox}>{apiUrlError ?? error}</Text>}
+        {demoMode && error && <Text style={styles.errorBox}>{error}</Text>}
+
+        {previewAllowed && (
+          <View style={styles.card}>
+            <Text style={styles.cardTitle}>
+              {demoMode ? "Demo Preview Mode (Offline UI)" : "UI Demo Mode Available"}
+            </Text>
+            <Pressable
+              style={styles.secondaryBtn}
+              onPress={() => {
+                setDemoMode(true);
+                updateDemoUser({ displayName: demoUser.display_name });
+                router.replace("/(tabs)");
+              }}
+            >
+              <Text style={styles.btnText}>Continue as Demo Creator (@{demoUser.username})</Text>
+            </Pressable>
+          </View>
+        )}
 
         <View style={styles.card}>
-          <Text style={styles.cardTitle}>Sign In</Text>
+          <Text style={styles.cardTitle}>Sign In ({demoMode ? "MOCK" : envMode})</Text>
           <TextInput
             style={styles.input}
             value={identifier}
@@ -73,8 +97,11 @@ export default function LoginScreen() {
             secureTextEntry
           />
           <Pressable
-            style={[styles.primaryBtn, (busy || !identifier || !password) && styles.disabled]}
-            disabled={busy || !identifier || !password}
+            style={[
+              styles.primaryBtn,
+              (busy || (!demoMode && Boolean(apiUrlError)) || !identifier || !password) && styles.disabled,
+            ]}
+            disabled={busy || (!demoMode && Boolean(apiUrlError)) || !identifier || !password}
             onPress={() => void handleLogin()}
           >
             <Text style={styles.btnText}>{busy ? "Signing in..." : "Sign In"}</Text>
@@ -87,32 +114,37 @@ export default function LoginScreen() {
           </Link>
         </View>
 
-        <View style={styles.card}>
-          <Text style={styles.cardTitle}>Backend Endpoint & Local Dev Helper</Text>
-          <TextInput
-            style={styles.input}
-            value={apiBaseUrl}
-            onChangeText={setApiBaseUrl}
-            placeholder="http://localhost:8787"
-            placeholderTextColor={COLORS.textMuted}
-            autoCapitalize="none"
-          />
-          <TextInput
-            style={styles.input}
-            value={devUserId}
-            onChangeText={setDevUserId}
-            placeholder="Dev user ID (local dev API only)"
-            placeholderTextColor={COLORS.textMuted}
-            autoCapitalize="none"
-          />
-          <Pressable
-            style={[styles.secondaryBtn, busy && styles.disabled]}
-            disabled={busy}
-            onPress={() => void handleDevSignIn()}
-          >
-            <Text style={styles.btnText}>Dev Quick Sign-In (/api/v1/dev/token)</Text>
-          </Pressable>
-        </View>
+        {allowDevAuth && (
+          <View style={styles.card}>
+            <Text style={styles.cardTitle}>Backend Endpoint & Local Dev Helper</Text>
+            <TextInput
+              style={styles.input}
+              value={urlDraft}
+              onChangeText={(next) => {
+                setUrlDraft(next);
+                void setApiBaseUrl(next);
+              }}
+              placeholder="http://localhost:8787"
+              placeholderTextColor={COLORS.textMuted}
+              autoCapitalize="none"
+            />
+            <TextInput
+              style={styles.input}
+              value={devUserId}
+              onChangeText={setDevUserId}
+              placeholder="Dev user ID (local dev API only)"
+              placeholderTextColor={COLORS.textMuted}
+              autoCapitalize="none"
+            />
+            <Pressable
+              style={[styles.secondaryBtn, busy && styles.disabled]}
+              disabled={busy}
+              onPress={() => void handleDevSignIn()}
+            >
+              <Text style={styles.btnText}>Dev Quick Sign-In (/api/v1/dev/token)</Text>
+            </Pressable>
+          </View>
+        )}
       </ScrollView>
     </SafeAreaView>
   );

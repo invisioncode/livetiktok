@@ -28,11 +28,14 @@ import {
   NativeWebRtcEngine,
   type NativeRemoteStreamEntry,
 } from "../../src/media/native-webrtc-engine";
+import { usePreview } from "../../src/preview/PreviewContext";
 import { apiRequest, mobileApi } from "../../src/services/api";
 import { COLORS, RADII, SPACING } from "../../src/theme/tokens";
 
 export default function LiveRoomScreen() {
   const { apiBaseUrl, accessToken, user, preferredRid } = useAuth();
+  const preview = usePreview();
+  const isDemoMode = preview.demoMode;
   const params = useLocalSearchParams<{
     roomId: string;
     roomToken: string;
@@ -42,7 +45,7 @@ export default function LiveRoomScreen() {
     initialVideoMuted?: string;
   }>();
 
-  const roomId = params.roomId ?? "";
+  const roomId = params.roomId || (isDemoMode ? "demo-room-1" : "");
   const roomToken = params.roomToken ?? "";
   const userId = user?.user_id ?? "";
 
@@ -77,7 +80,29 @@ export default function LiveRoomScreen() {
     setLogs((prev) => [line, ...prev].slice(0, 20));
   };
 
+  const demoRoomState = isDemoMode ? preview.getDemoRoomState(roomId, params.role) : null;
+  const activeSnapshot = demoRoomState ? demoRoomState.snapshot : snapshot;
+  const activeChat = demoRoomState ? demoRoomState.chat : chat;
+  const effectiveRole = demoRoomState ? demoRoomState.role : role;
+  const effectiveWsConnected = isDemoMode ? true : wsConnected;
+  const effectivePubStats = isDemoMode
+    ? { bytesSent: 428_510, bytesReceived: 0, roundTripTimeMs: 34, packetsLost: 0, framesPerSecond: 24 }
+    : pubStats;
+  const effectiveSubStats = isDemoMode
+    ? { bytesSent: 0, bytesReceived: 1_240_900, roundTripTimeMs: 34, packetsLost: 1, framesPerSecond: 24 }
+    : subStats;
+
   useEffect(() => {
+    if (isDemoMode) {
+      setIsPublishing(
+        demoRoomState?.role === "HOST" ||
+          demoRoomState?.role === "CO_HOST" ||
+          demoRoomState?.role === "GUEST" ||
+          params.autoPublish === "1",
+      );
+      setLogs(["[MOCK MODE] Demo UI preview active — Cloudflare Realtime SFU disabled"]);
+      return;
+    }
     if (!roomId || !roomToken || !userId) return;
     disposedRef.current = false;
 
@@ -199,19 +224,25 @@ export default function LiveRoomScreen() {
       wsRef.current?.close();
       void engine.dispose();
     };
-  }, [roomId, roomToken, apiBaseUrl, userId, preferredRid]);
+  }, [roomId, roomToken, apiBaseUrl, userId, preferredRid, isDemoMode]);
 
   const roomCall = <T,>(path: string, init?: RequestInit) =>
     apiRequest<T>(apiBaseUrl, `/api/v1/rooms/${roomId}${path}`, { ...init, token: roomToken });
 
-  const canPublish = role === "HOST" || role === "CO_HOST" || role === "GUEST";
-  const canManageStage = role === "HOST" || role === "CO_HOST";
-  const canModerate = role === "HOST" || role === "CO_HOST" || role === "MODERATOR";
+  const canPublish = effectiveRole === "HOST" || effectiveRole === "CO_HOST" || effectiveRole === "GUEST";
+  const canManageStage = effectiveRole === "HOST" || effectiveRole === "CO_HOST";
+  const canModerate = effectiveRole === "HOST" || effectiveRole === "CO_HOST" || effectiveRole === "MODERATOR";
   const hasPendingReq = Boolean(
-    snapshot?.pending_guest_requests.some((r) => r.user_id === userId),
+    activeSnapshot?.pending_guest_requests.some((r) => r.user_id === userId),
   );
 
   const handleTogglePublish = async () => {
+    if (isDemoMode) {
+      const nextPub = !isPublishing;
+      setIsPublishing(nextPub);
+      preview.toggleDemoPublishing(roomId, nextPub);
+      return;
+    }
     if (!engineRef.current || !userId) return;
     if (isPublishing) {
       await engineRef.current.stopPublishing();
@@ -232,6 +263,10 @@ export default function LiveRoomScreen() {
   const handleToggleMic = () => {
     const next = !audioMuted;
     setAudioMuted(next);
+    if (isDemoMode) {
+      preview.setDemoSelfMuted(roomId, next, videoMuted);
+      return;
+    }
     engineRef.current?.setAudioMuted(next);
     if (wsRef.current?.readyState === WebSocket.OPEN) {
       wsRef.current.send(JSON.stringify({ type: "media.self_mute", audioMuted: next }));
@@ -241,6 +276,10 @@ export default function LiveRoomScreen() {
   const handleToggleCam = () => {
     const next = !videoMuted;
     setVideoMuted(next);
+    if (isDemoMode) {
+      preview.setDemoSelfMuted(roomId, audioMuted, next);
+      return;
+    }
     engineRef.current?.setVideoMuted(next);
     if (wsRef.current?.readyState === WebSocket.OPEN) {
       wsRef.current.send(JSON.stringify({ type: "media.self_mute", videoMuted: next }));
@@ -248,7 +287,14 @@ export default function LiveRoomScreen() {
   };
 
   const handleLeaveRoom = async () => {
-    if (role !== "HOST" && isPublishing) {
+    if (isDemoMode) {
+      if (effectiveRole !== "HOST" && isPublishing) {
+        preview.setDemoRoomRole(roomId, "VIEWER");
+      }
+      router.back();
+      return;
+    }
+    if (effectiveRole !== "HOST" && isPublishing) {
       await roomCall("/stage/leave", { method: "POST" }).catch(() => undefined);
     }
     await engineRef.current?.dispose();
@@ -257,6 +303,11 @@ export default function LiveRoomScreen() {
   };
 
   const handleEndRoom = async () => {
+    if (isDemoMode) {
+      preview.endDemoRoom(roomId);
+      router.replace("/(tabs)");
+      return;
+    }
     await roomCall("/end", { method: "POST" }).catch((e) => setStatusBanner(String(e)));
     await engineRef.current?.dispose();
     router.replace("/(tabs)");
@@ -264,14 +315,55 @@ export default function LiveRoomScreen() {
 
   return (
     <SafeAreaView style={styles.container}>
-      <Stack.Screen options={{ title: snapshot?.title ?? `Room ${roomId.slice(0, 8)}` }} />
+      <Stack.Screen options={{ title: activeSnapshot?.title ?? `Room ${roomId.slice(0, 8)}` }} />
 
       <ScrollView contentContainerStyle={styles.scroll}>
         {Platform.OS === "web" && (
-          <View style={styles.banner}>
+          <View style={[styles.banner, isDemoMode ? { borderColor: "#f59e0b" } : { borderColor: "#10b981" }]}>
             <Text style={styles.bannerText}>
-              Web preview mode — full iOS/Android WebRTC uses Expo Development Build
+              {isDemoMode
+                ? "MOCK MODE — Simulated stage video, chat & guest controls (no Cloudflare SFU)"
+                : "REAL MODE — Web connected to live backend API & SFU signaling"}
             </Text>
+            {isDemoMode && (
+              <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, marginTop: 6 }}>
+                {(["HOST", "GUEST", "VIEWER"] as RoomRole[]).map((r) => (
+                  <Pressable
+                    key={r}
+                    style={[
+                      styles.pillBtn,
+                      effectiveRole === r && { borderColor: COLORS.primary, backgroundColor: COLORS.primarySoft },
+                    ]}
+                    onPress={() => {
+                      preview.setDemoRoomRole(roomId, r);
+                      setIsPublishing(r === "HOST" || r === "GUEST");
+                    }}
+                  >
+                    <Text style={styles.pillText}>Preview as {r}</Text>
+                  </Pressable>
+                ))}
+                <Pressable
+                  style={styles.pillBtn}
+                  onPress={() =>
+                    setPendingInvite({
+                      invitation: {
+                        id: "demo-inv-1",
+                        room_id: roomId,
+                        inviter_user_id: activeSnapshot?.host_user_id ?? "host",
+                        invitee_user_id: userId,
+                        status: "PENDING",
+                        expires_at: Date.now() + 60_000,
+                        created_at: Date.now(),
+                        responded_at: null,
+                      },
+                      nonce: "demo-nonce",
+                    })
+                  }
+                >
+                  <Text style={styles.pillText}>Simulate Invite</Text>
+                </Pressable>
+              </View>
+            )}
           </View>
         )}
 
@@ -286,12 +378,12 @@ export default function LiveRoomScreen() {
         <View style={styles.topHeader}>
           <View style={{ flex: 1 }}>
             <Text style={styles.roomTitle} numberOfLines={1}>
-              {snapshot?.title ?? "Loading Room..."}
+              {activeSnapshot?.title ?? "Loading Room..."}
             </Text>
             <Text style={styles.meta}>
-              {snapshot?.room_status ?? "CONNECTING"} · Role: {role} · Stage{" "}
-              {snapshot?.stage_members.length ?? 0}/{snapshot?.stage_capacity ?? 6} ·{" "}
-              {snapshot?.viewer_count ?? 0} viewers
+              {activeSnapshot?.room_status ?? "CONNECTING"} · Role: {effectiveRole} · Stage{" "}
+              {activeSnapshot?.stage_members.length ?? 0}/{activeSnapshot?.stage_capacity ?? 6} ·{" "}
+              {activeSnapshot?.viewer_count ?? 0} viewers
             </Text>
           </View>
           <Pressable
@@ -302,7 +394,7 @@ export default function LiveRoomScreen() {
           </Pressable>
           <Pressable style={styles.pillBtn} onPress={() => setGuestSheetOpen(true)}>
             <Text style={styles.pillText}>
-              Stage ({snapshot?.pending_guest_requests.length ?? 0})
+              Stage ({activeSnapshot?.pending_guest_requests.length ?? 0})
             </Text>
           </Pressable>
         </View>
@@ -313,7 +405,13 @@ export default function LiveRoomScreen() {
             <View style={{ flexDirection: "row", gap: 8 }}>
               <Pressable
                 style={styles.acceptBtn}
-                onPress={() =>
+                onPress={() => {
+                  if (isDemoMode) {
+                    setPendingInvite(null);
+                    preview.setDemoRoomRole(roomId, "GUEST");
+                    setIsPublishing(true);
+                    return;
+                  }
                   void roomCall(`/invitations/${pendingInvite.invitation.id}/respond`, {
                     method: "POST",
                     body: JSON.stringify({ nonce: pendingInvite.nonce, accept: true }),
@@ -323,19 +421,23 @@ export default function LiveRoomScreen() {
                       await engineRef.current?.startPublishing(userId);
                       setIsPublishing(true);
                     })
-                    .catch((e) => setStatusBanner(String(e)))
-                }
+                    .catch((e) => setStatusBanner(String(e)));
+                }}
               >
                 <Text style={styles.btnText}>Accept & Publish</Text>
               </Pressable>
               <Pressable
                 style={styles.declineBtn}
-                onPress={() =>
+                onPress={() => {
+                  if (isDemoMode) {
+                    setPendingInvite(null);
+                    return;
+                  }
                   void roomCall(`/invitations/${pendingInvite.invitation.id}/respond`, {
                     method: "POST",
                     body: JSON.stringify({ nonce: pendingInvite.nonce, accept: false }),
-                  }).then(() => setPendingInvite(null))
-                }
+                  }).then(() => setPendingInvite(null));
+                }}
               >
                 <Text style={styles.btnText}>Decline</Text>
               </Pressable>
@@ -344,14 +446,19 @@ export default function LiveRoomScreen() {
         )}
 
         <StageGrid
-          stageMembers={snapshot?.stage_members ?? []}
+          stageMembers={activeSnapshot?.stage_members ?? []}
           currentUserId={userId}
-          activeSpeakerUserId={snapshot?.active_speaker_user_id ?? null}
+          activeSpeakerUserId={activeSnapshot?.active_speaker_user_id ?? null}
           layoutMode={layoutMode}
           localStream={localStream}
           remoteStreams={remoteStreams}
           canModerate={canManageStage}
+          demoMode={isDemoMode}
           onSelectSpotlight={(targetUid) => {
+            if (isDemoMode) {
+              preview.setDemoActiveSpeaker(roomId, targetUid);
+              return;
+            }
             if (wsRef.current?.readyState === WebSocket.OPEN) {
               wsRef.current.send(
                 JSON.stringify({ type: "media.active_speaker", activeSpeakerUserId: targetUid }),
@@ -383,15 +490,20 @@ export default function LiveRoomScreen() {
                   <Text style={styles.btnText}>Flip</Text>
                 </Pressable>
               )}
-              {role !== "HOST" && (
+              {effectiveRole !== "HOST" && (
                 <Pressable
                   style={styles.ctrlBtn}
-                  onPress={() =>
+                  onPress={() => {
+                    if (isDemoMode) {
+                      preview.setDemoRoomRole(roomId, "VIEWER");
+                      setIsPublishing(false);
+                      return;
+                    }
                     void roomCall("/stage/leave", { method: "POST" })
                       .then(() => engineRef.current?.stopPublishing())
                       .then(() => setIsPublishing(false))
-                      .catch((e) => setStatusBanner(String(e)))
-                  }
+                      .catch((e) => setStatusBanner(String(e)));
+                  }}
                 >
                   <Text style={styles.btnText}>Step Down</Text>
                 </Pressable>
@@ -401,11 +513,16 @@ export default function LiveRoomScreen() {
             <Pressable
               style={[styles.primaryCtrl, hasPendingReq && styles.disabled]}
               disabled={hasPendingReq}
-              onPress={() =>
+              onPress={() => {
+                if (isDemoMode) {
+                  preview.requestDemoStage(roomId);
+                  setStatusBanner("Stage join request added (Demo Mode)");
+                  return;
+                }
                 void roomCall("/requests", { method: "POST" }).catch((e) =>
                   setStatusBanner(String(e)),
-                )
-              }
+                );
+              }}
             >
               <Text style={styles.btnText}>
                 {hasPendingReq ? "Stage Request Pending" : "Request Stage"}
@@ -417,7 +534,7 @@ export default function LiveRoomScreen() {
             <Text style={styles.btnText}>Report</Text>
           </Pressable>
 
-          {role === "HOST" ? (
+          {effectiveRole === "HOST" ? (
             <Pressable style={styles.dangerBtn} onPress={() => void handleEndRoom()}>
               <Text style={styles.btnText}>End Live</Text>
             </Pressable>
@@ -429,20 +546,33 @@ export default function LiveRoomScreen() {
         </View>
 
         <ChatOverlay
-          messages={chat}
+          messages={activeChat}
           canModerate={canModerate}
-          connected={wsConnected}
+          connected={effectiveWsConnected}
           onSend={(body) => {
+            if (isDemoMode) {
+              preview.addDemoChatMessage(roomId, body, effectiveRole);
+              return;
+            }
             if (wsRef.current?.readyState === WebSocket.OPEN) {
               wsRef.current.send(JSON.stringify({ type: "chat.send", body }));
             }
           }}
           onDeleteMessage={(messageId) => {
+            if (isDemoMode) {
+              preview.deleteDemoChatMessage(roomId, messageId);
+              return;
+            }
             void roomCall(`/chat/${messageId}`, { method: "DELETE" }).catch((e) =>
               setStatusBanner(String(e)),
             );
           }}
           onBlockUser={(targetUserId) => {
+            if (isDemoMode) {
+              preview.blockDemoUser(roomId, targetUserId);
+              setStatusBanner(`Blocked ${targetUserId} (Demo Mode)`);
+              return;
+            }
             void roomCall("/blocks", {
               method: "POST",
               body: JSON.stringify({ targetUserId, reason: "Blocked by moderator" }),
@@ -452,8 +582,8 @@ export default function LiveRoomScreen() {
 
         <View style={styles.statsBox}>
           <Text style={styles.statsText}>
-            Pub: {pubStats ? `${pubStats.bytesSent}B · RTT ${pubStats.roundTripTimeMs ?? "-"}ms` : "idle"} | Sub:{" "}
-            {subStats ? `${subStats.bytesReceived}B · ${subStats.framesPerSecond ?? "-"}fps · lost ${subStats.packetsLost}` : "idle"}
+            Pub: {effectivePubStats ? `${effectivePubStats.bytesSent}B · RTT ${effectivePubStats.roundTripTimeMs ?? "-"}ms` : "idle"} | Sub:{" "}
+            {effectiveSubStats ? `${effectiveSubStats.bytesReceived}B · ${effectiveSubStats.framesPerSecond ?? "-"}fps · lost ${effectiveSubStats.packetsLost}` : "idle"}
           </Text>
           {logs.slice(0, 3).map((l, idx) => (
             <Text key={idx} style={styles.logText} numberOfLines={1}>
@@ -465,11 +595,16 @@ export default function LiveRoomScreen() {
 
       <GuestManagerSheet
         visible={guestSheetOpen}
-        snapshot={snapshot}
+        snapshot={activeSnapshot}
         currentUserId={userId}
-        role={role}
+        role={effectiveRole}
         onClose={() => setGuestSheetOpen(false)}
         onInviteUser={(inviteeUserId) => {
+          if (isDemoMode) {
+            preview.inviteDemoUser(roomId, inviteeUserId);
+            setStatusBanner(`Added ${inviteeUserId} to demo stage`);
+            return;
+          }
           void roomCall("/invitations", {
             method: "POST",
             body: JSON.stringify({ inviteeUserId }),
@@ -478,12 +613,20 @@ export default function LiveRoomScreen() {
             .catch((e) => setStatusBanner(String(e)));
         }}
         onReviewRequest={(requestId, approve) => {
+          if (isDemoMode) {
+            preview.reviewDemoRequest(roomId, requestId, approve);
+            return;
+          }
           void roomCall(`/requests/${requestId}/review`, {
             method: "POST",
             body: JSON.stringify({ approve }),
           }).catch((e) => setStatusBanner(String(e)));
         }}
         onMuteGuest={(targetUserId, nextAudio, nextVideo) => {
+          if (isDemoMode) {
+            preview.muteDemoGuest(roomId, targetUserId, nextAudio, nextVideo);
+            return;
+          }
           void roomCall("/stage/mute", {
             method: "POST",
             body: JSON.stringify({
@@ -494,12 +637,20 @@ export default function LiveRoomScreen() {
           }).catch((e) => setStatusBanner(String(e)));
         }}
         onRemoveGuest={(targetUserId) => {
+          if (isDemoMode) {
+            preview.removeDemoGuest(roomId, targetUserId);
+            return;
+          }
           void roomCall("/stage/remove", {
             method: "POST",
             body: JSON.stringify({ targetUserId, reason: "Removed by host" }),
           }).catch((e) => setStatusBanner(String(e)));
         }}
         onAssignRole={(targetUserId, nextRole) => {
+          if (isDemoMode) {
+            preview.assignDemoRole(roomId, targetUserId, nextRole);
+            return;
+          }
           void roomCall("/roles", {
             method: "POST",
             body: JSON.stringify({ targetUserId, role: nextRole }),
@@ -525,11 +676,16 @@ export default function LiveRoomScreen() {
               <Pressable
                 style={styles.dangerBtn}
                 onPress={() => {
+                  if (isDemoMode) {
+                    setReportOpen(false);
+                    setStatusBanner("Report submitted (Demo Mode)");
+                    return;
+                  }
                   if (!accessToken) return;
                   void mobileApi
                     .submitReport(apiBaseUrl, accessToken, {
                       roomId,
-                      targetUserId: snapshot?.host_user_id,
+                      targetUserId: activeSnapshot?.host_user_id,
                       reason: reportReason.trim() || "Policy violation",
                     })
                     .then(() => {

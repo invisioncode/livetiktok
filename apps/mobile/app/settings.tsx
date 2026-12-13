@@ -2,11 +2,14 @@ import type { AudienceSubscriptionPolicy } from "@tiktok-live/shared-types";
 import { router } from "expo-router";
 import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { useAuth } from "../src/context/AuthContext";
+import { usePreview } from "../src/preview/PreviewContext";
 import { COLORS, RADII, SPACING } from "../src/theme/tokens";
 
 export default function SettingsScreen() {
   const {
+    envMode,
     apiBaseUrl,
+    apiUrlError,
     setApiBaseUrl,
     defaultPolicy,
     setDefaultPolicy,
@@ -15,6 +18,7 @@ export default function SettingsScreen() {
     user,
     logout,
   } = useAuth();
+  const { previewAllowed, demoMode, setDemoMode } = usePreview();
 
   const handleLogout = async () => {
     await logout();
@@ -25,9 +29,22 @@ export default function SettingsScreen() {
     <ScrollView style={styles.container} contentContainerStyle={styles.content}>
       <View style={styles.card}>
         <Text style={styles.title}>Account State</Text>
+        <Text style={styles.meta}>
+          Mode: {demoMode ? "MOCK MODE (UI Preview Demo)" : `REAL MODE (${envMode})`}
+        </Text>
         <Text style={styles.meta}>User ID: {user?.user_id}</Text>
         <Text style={styles.meta}>Status: {user?.account_status ?? "ACTIVE"}</Text>
         <Text style={styles.meta}>System Role: {user?.system_role ?? "USER"}</Text>
+        {previewAllowed && (
+          <Pressable
+            style={[styles.option, demoMode && styles.optionActive]}
+            onPress={() => setDemoMode(!demoMode)}
+          >
+            <Text style={styles.optionText}>
+              {demoMode ? "Disable Demo Mode (Use Real API)" : "Enable Demo Mode (Offline UI Preview)"}
+            </Text>
+          </Pressable>
+        )}
       </View>
 
       <View style={styles.card}>
@@ -35,27 +52,31 @@ export default function SettingsScreen() {
         <TextInput
           style={styles.input}
           value={apiBaseUrl}
-          onChangeText={setApiBaseUrl}
+          editable={envMode === "development"}
+          onChangeText={(next) => {
+            void setApiBaseUrl(next);
+          }}
           autoCapitalize="none"
           placeholderTextColor={COLORS.textMuted}
         />
+        {apiUrlError && <Text style={[styles.meta, { color: COLORS.danger }]}>{apiUrlError}</Text>}
       </View>
 
       <View style={styles.card}>
         <Text style={styles.title}>Default Viewer Video Policy</Text>
         {(
           [
-            "HOST_PLUS_ACTIVE_SPEAKER_VIDEO_ALL_STAGE_AUDIO",
-            "ALL_STAGE_VIDEO",
-            "AUDIO_ONLY",
-          ] as AudienceSubscriptionPolicy[]
-        ).map((p) => (
+            ["HOST_PLUS_ACTIVE_SPEAKER_VIDEO_ALL_STAGE_AUDIO", "Host + Active Speaker Video (All Stage Audio)"],
+            ["ALL_STAGE_VIDEO", "All Stage Video"],
+            ["AUDIO_ONLY", "Audio Only"],
+          ] as ReadonlyArray<[AudienceSubscriptionPolicy, string]>
+        ).map(([p, label]) => (
           <Pressable
             key={p}
             style={[styles.option, defaultPolicy === p && styles.optionActive]}
             onPress={() => setDefaultPolicy(p)}
           >
-            <Text style={styles.optionText}>{p}</Text>
+            <Text style={styles.optionText}>{label}</Text>
           </Pressable>
         ))}
 

@@ -15,4 +15,6 @@ export interface AppEnv {
   TURN_KEY_API_TOKEN?: string;
   JWT_SECRET: string;
   ROOM_TOKEN_SECRET: string;
+  ADMIN_BOOTSTRAP_SECRET?: string;
+  REQUIRE_CF_ACCESS?: string;
 }

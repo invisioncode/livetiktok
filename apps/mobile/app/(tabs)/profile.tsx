@@ -1,22 +1,29 @@
 import { router } from "expo-router";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { useAuth } from "../../src/context/AuthContext";
+import { usePreview } from "../../src/preview/PreviewContext";
 import { COLORS, RADII, SPACING } from "../../src/theme/tokens";
 
 export default function ProfileScreen() {
   const { user, updateProfile } = useAuth();
+  const { demoMode } = usePreview();
   const [displayName, setDisplayName] = useState(user?.display_name ?? "");
   const [bio, setBio] = useState(user?.bio ?? "");
   const [status, setStatus] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    setDisplayName(user?.display_name ?? "");
+    setBio(user?.bio ?? "");
+  }, [user?.user_id, user?.display_name, user?.bio]);
 
   const handleSave = async () => {
     try {
       setBusy(true);
       setStatus(null);
       await updateProfile({ displayName: displayName.trim(), bio: bio.trim() });
-      setStatus("Profile saved to D1");
+      setStatus(demoMode ? "Profile saved (Demo Mode in-memory)" : "Profile saved to D1");
     } catch (err) {
       setStatus(err instanceof Error ? err.message : String(err));
     } finally {

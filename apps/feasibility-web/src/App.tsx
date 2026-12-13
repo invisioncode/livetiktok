@@ -1,13 +1,23 @@
 import type { NormalizedMediaStats } from "@tiktok-live/media-protocol";
-import type {
-  AudienceSubscriptionPolicy,
-  ChatMessage,
-  RoomRole,
-  RoomStateSnapshot,
-  WsServerEvent,
+import {
+  validatePublicApiBaseUrl,
+  type AppDeploymentEnvironment,
+  type AudienceSubscriptionPolicy,
+  type ChatMessage,
+  type RoomRole,
+  type RoomStateSnapshot,
+  type WsServerEvent,
 } from "@tiktok-live/shared-types";
 import { useEffect, useRef, useState } from "react";
 import { BrowserWebRtcClient, type RemoteMediaStreamEntry } from "./media/browser-webrtc-client.js";
+
+function getFeasibilityEnv(): AppDeploymentEnvironment {
+  const raw = String(import.meta.env.VITE_APP_ENV ?? "").trim().toLowerCase();
+  if (raw === "development" || raw === "staging" || raw === "production") {
+    return raw;
+  }
+  return import.meta.env.PROD ? "staging" : "development";
+}
 
 function StreamTile(props: { stream: MediaStream; label: string; muted?: boolean }) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -32,9 +42,16 @@ function StreamTile(props: { stream: MediaStream; label: string; muted?: boolean
 }
 
 export function App() {
-  const [apiBaseUrl, setApiBaseUrl] = useState("http://localhost:8787");
+  const appEnv = getFeasibilityEnv();
+  const initialValidation = validatePublicApiBaseUrl(import.meta.env.VITE_API_BASE_URL, appEnv);
+  const allowDevToken = import.meta.env.DEV && appEnv === "development";
+
+  const [apiBaseUrl, setApiBaseUrl] = useState(initialValidation.normalizedUrl);
+  const [configError, setConfigError] = useState<string | null>(initialValidation.error);
   const [userId, setUserId] = useState(() => `user-${Math.floor(Math.random() * 9000 + 1000)}`);
   const [displayName, setDisplayName] = useState("Feasibility User");
+  const [loginIdentifier, setLoginIdentifier] = useState("");
+  const [loginPassword, setLoginPassword] = useState("");
   const [accessToken, setAccessToken] = useState("");
   const [roomTitle, setRoomTitle] = useState("Phase 1 Multi-Guest Proof");
   const [stageCapacity, setStageCapacity] = useState(6);
@@ -130,12 +147,27 @@ export function App() {
   }
 
   async function handleDevLogin() {
+    if (!allowDevToken) return;
     const res = await apiCall<{ accessToken: string }>("/api/v1/dev/token", "", {
       method: "POST",
       body: JSON.stringify({ userId, displayName }),
     });
     setAccessToken(res.accessToken);
     appendLog(`Authenticated dev user ${userId}`);
+  }
+
+  async function handlePasswordLogin() {
+    const res = await apiCall<{
+      accessToken: string;
+      user: { user_id: string; display_name: string };
+    }>("/api/v1/auth/login", "", {
+      method: "POST",
+      body: JSON.stringify({ identifier: loginIdentifier, password: loginPassword }),
+    });
+    setUserId(res.user.user_id);
+    setDisplayName(res.user.display_name);
+    setAccessToken(res.accessToken);
+    appendLog(`Authenticated staging/prod user ${res.user.user_id}`);
   }
 
   async function handleCreateRoom() {
@@ -173,17 +205,40 @@ export function App() {
 
   return (
     <div style={{ maxWidth: 1200, margin: "0 auto", padding: 16 }}>
-      <h1 style={{ marginTop: 0 }}>Phase 1 Multi-Guest Feasibility Harness (Cloudflare Realtime SFU)</h1>
+      <h1 style={{ marginTop: 0 }}>Multi-Guest SFU Feasibility Harness ({appEnv})</h1>
+      {configError && (
+        <div style={{ background: "#451a1a", color: "#fca5a5", padding: 10, borderRadius: 8, marginBottom: 12 }}>
+          {configError}
+        </div>
+      )}
 
       <section style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12, marginBottom: 16 }}>
         <div style={{ background: "#161822", padding: 12, borderRadius: 10 }}>
           <h3>1. Identity & Room Setup</h3>
           <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 8 }}>
-            <input value={apiBaseUrl} onChange={(e) => setApiBaseUrl(e.target.value)} placeholder="API URL" />
-            <input value={userId} onChange={(e) => setUserId(e.target.value)} placeholder="userId" />
-            <input value={displayName} onChange={(e) => setDisplayName(e.target.value)} placeholder="Display Name" />
-            <button onClick={() => void handleDevLogin().catch((e) => appendLog(String(e)))}>Get Dev Token</button>
+            <input
+              value={apiBaseUrl}
+              disabled={appEnv !== "development"}
+              onChange={(e) => {
+                setApiBaseUrl(e.target.value);
+                const check = validatePublicApiBaseUrl(e.target.value, appEnv);
+                setConfigError(check.valid ? null : check.error);
+              }}
+              placeholder="API URL (HTTPS)"
+            />
+            <input value={loginIdentifier} onChange={(e) => setLoginIdentifier(e.target.value)} placeholder="Username / Email" />
+            <input type="password" value={loginPassword} onChange={(e) => setLoginPassword(e.target.value)} placeholder="Password" />
+            <button disabled={Boolean(configError) || !loginIdentifier || !loginPassword} onClick={() => void handlePasswordLogin().catch((e) => appendLog(String(e)))}>
+              Sign In
+            </button>
           </div>
+          {allowDevToken && (
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 8 }}>
+              <input value={userId} onChange={(e) => setUserId(e.target.value)} placeholder="userId" />
+              <input value={displayName} onChange={(e) => setDisplayName(e.target.value)} placeholder="Display Name" />
+              <button onClick={() => void handleDevLogin().catch((e) => appendLog(String(e)))}>Get Dev Token</button>
+            </div>
+          )}
           <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 8 }}>
             <input value={roomTitle} onChange={(e) => setRoomTitle(e.target.value)} placeholder="Room Title" />
             <input

@@ -1,0 +1,131 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+      - develop
+  pull_request:
+    branches:
+      - main
+      - develop
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  NODE_VERSION: "22.19.0"
+
+jobs:
+  typecheck:
+    name: Typecheck
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+
+      - name: Install dependencies (npm ci)
+        run: npm ci
+
+      - name: Generate Cloudflare Worker types
+        run: npm --workspace=@tiktok-live/api run types
+
+      - name: Typecheck all workspaces
+        run: npm run typecheck
+
+  tests:
+    name: Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+
+      - name: Install dependencies (npm ci)
+        run: npm ci
+
+      - name: Generate Cloudflare Worker types
+        run: npm --workspace=@tiktok-live/api run types
+
+      - name: Run unit tests & Cloudflare Workers runtime tests
+        run: npm test
+
+  build:
+    name: Build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+
+      - name: Install dependencies (npm ci)
+        run: npm ci
+
+      - name: Build Admin dashboard
+        run: npm run build:admin
+
+      - name: Build Feasibility web probe
+        run: npm run build:feasibility
+
+      - name: Upload web build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-dist-artifacts
+          if-no-files-found: error
+          path: |
+            apps/admin/dist
+            apps/feasibility-web/dist
+
+  mobile-web-export:
+    name: Mobile Web Export
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+
+      - name: Install dependencies (npm ci)
+        run: npm ci
+
+      - name: Typecheck Mobile workspace
+        run: npm --workspace=@tiktok-live/mobile run typecheck
+
+      - name: Export Mobile UI Preview for Web
+        working-directory: apps/mobile
+        env:
+          EXPO_PUBLIC_APP_ENV: development
+          EXPO_PUBLIC_UI_PREVIEW: "true"
+        run: npx expo export --platform web --output-dir dist
+
+      - name: Upload Mobile Web dist artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: mobile-web-dist
+          if-no-files-found: error
+          path: apps/mobile/dist

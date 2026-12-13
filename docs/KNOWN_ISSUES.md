@@ -4,7 +4,7 @@
 
 ---
 
-## Resolved Engineering Defects (This Pass)
+## Resolved Engineering Defects
 
 | ID | Component | Resolution Verified |
 | :--- | :--- | :--- |
@@ -12,9 +12,9 @@
 | **DEF-002** | `apps/api` + `RoomDO` | **RESOLVED:** Added `lock_epoch` + `pending_renegotiation` fencing (`409 RENEGOTIATION_PENDING` / `SESSION_BUSY`), `/media/publish/tracks/close`, `DELETE /media/sessions/:id`, and `410`/`406` session invalidation & client recovery. |
 | **DEF-003** | `apps/mobile` (`NativeWebRtcEngine`) | **RESOLVED:** Added Android runtime `PermissionsAndroid` (`CAMERA`, `RECORD_AUDIO`, `BLUETOOTH_CONNECT`), local/host mute controls, native camera flip (`_switchCamera`), `AppState` pause/resume, ICE failure session rebuild, and WS auto-reconnect + heartbeat. |
 | **DEF-004** | `apps/api` (`migrations/` + D1/R2/KV) | **RESOLVED:** Added 14-table D1 migration (`0001_initial.sql`), PBKDF2-SHA256 auth + rotating refresh sessions, R2 image upload/serve, KV discovery cache + invalidation, notifications, room blocks (`RoomDO` + D1), and role assignment. Verified in `auth-d1-and-discovery.test.ts`. |
-| **DEF-005** | `apps/mobile` | **RESOLVED:** Completed all 8 primary Expo Router screens (`(auth)/login`, `(auth)/register`, `(tabs)/index` discovery, `(tabs)/create`, `(tabs)/notifications`, `(tabs)/profile`, `settings`, `room/[roomId]`) + verified Metro web export & Android CNG prebuild. |
-| **DEF-006** | `apps/admin` + `admin.routes.ts` | **RESOLVED:** Created authenticated React + Vite Admin Console and protected `/api/v1/admin/*` endpoints with D1 `ADMIN` role checks and immutable `audit_logs`. Verified in `admin-and-security-hardening.test.ts` and `build:admin`. |
-| **DEF-007** | `apps/api/src/http/utils.ts` | **RESOLVED:** Removed `"*"` CORS wildcard, added `256 KB` payload guard (`413`), KV auth rate limiting, and `maxActiveRooms`/`maxViewersPerRoom`/`admissionDisabled` operational guardrails. |
+| **DEF-005** | `apps/mobile` | **RESOLVED:** Completed all 8 primary Expo Router screens + `expo-secure-store` native persistence + refresh token rotation + strict `EXPO_PUBLIC_API_BASE_URL` validation + gating dev login out of staging/production builds. |
+| **DEF-006** | `apps/admin` + `apps/feasibility-web` + `admin.routes.ts` | **RESOLVED:** Added `VITE_API_BASE_URL` / `VITE_APP_ENV` URL validation, gated dev token helpers out of production/staging UI, wired Admin Guardrails UI controls, added `REQUIRE_CF_ACCESS` perimeter enforcement + one-time `POST /api/v1/admin/bootstrap`, and KV rate limit on `/auth/refresh`. |
+| **DEF-007** | `apps/api/src/http/utils.ts` & `src/index.ts` | **RESOLVED:** Removed `"*"` CORS wildcard, added `256 KB` payload guard (`413`), upgraded `/health` with non-sensitive boolean checks (`d1`, `kv`, `r2`, `sfuConfigured`, `turnConfigured`, `secretsConfigured`), and added [verify-deploy-config.mjs](file:///e:/tiktok/scripts/verify-deploy-config.mjs). |
 
 ---
 
@@ -22,6 +22,7 @@
 
 | ID | Severity | Component | Exact Remaining Gap | Required Action to Close |
 | :--- | :--- | :--- | :--- | :--- |
-| **EXT-001** | **CRITICAL** | Staging Cloudflare SFU & TURN | Local `apps/api/.dev.vars` contains placeholder `SFU_APP_ID`/`SFU_APP_SECRET`; live WebRTC media tests against `rtc.live.cloudflare.com` with 6 real camera publishers + 20 viewers have **not** yet executed. | Supply real SFU & TURN keys via `.dev.vars` / `wrangler secret put` and run `node scripts/staging-media-proof.mjs` + live multi-device room test. |
-| **EXT-002** | **HIGH** | Android APK/AAB & iOS IPA | Host Windows environment lacks `ANDROID_HOME`, `JAVA_HOME`, `adb`, macOS/Xcode, and `EXPO_TOKEN`. CNG generated & validated `apps/mobile/android` (`AndroidManifest.xml`, `build.gradle`), whereas `npx expo prebuild --platform ios` explicitly skips `ios/` generation on Windows. | Run `npx eas-cli build --platform android --profile preview` (APK) & `production` (AAB), and run `eas build --platform ios` with paid Apple Developer provisioning profile, then test on physical iPhone & Android devices. |
-| **EXT-003** | **LOW** | `apps/mobile/app.config.ts` | CNG prebuild noted: `userInterfaceStyle: "dark"` recommends installing `expo-system-ui` if edge-to-edge system bars are customized natively. | Non-blocking; add `expo-system-ui` if light/dark Android nav-bar override is needed in production. |
+| **EXT-001** | **CRITICAL** | Staging & Production Cloudflare Provisioning | `wrangler whoami` unauthenticated; [apps/api/wrangler.jsonc](file:///e:/tiktok/apps/api/wrangler.jsonc) contains `00000000-...` placeholder D1/KV IDs and `.example` domains; `.dev.vars` holds placeholder SFU/TURN IDs. | Authenticate `wrangler login`, provision D1/KV/R2 + Realtime SFU App + TURN key, update `wrangler.jsonc`, set secrets (`wrangler secret put`), pass `verify-deploy-config.mjs --env staging`, deploy Worker & Pages, bootstrap first Admin. |
+| **EXT-002** | **HIGH** | Android APK/AAB & iOS IPA Signing/Build | Host Windows environment lacks `ANDROID_HOME`, `JAVA_HOME`, `adb`, macOS/Xcode, keystore credentials, and Apple Developer / App Store Connect API Key. Local CNG generated `apps/mobile/android`; `ios/` requires macOS runner. | Connect `invisioncode/livetiktok` in Codemagic with Android keystore (`livetiktok_android_keystore`) and Apple App Store Connect API Key (`livetiktok_app_store_connect`), set `EXPO_PUBLIC_API_BASE_URL`, and execute `codemagic.yaml` workflows. |
+| **EXT-003** | **CRITICAL** | Live SFU & Physical Device Acceptance | Real `1 host + 5 guests + 20 viewers` across `2+` rooms on physical Android & iOS with forced TURN relay and Wi-Fi->4G/5G handoff has **not** been executed against live `rtc.live.cloudflare.com`. | Execute [REAL_MEDIA_ACCEPTANCE.md](file:///e:/tiktok/docs/REAL_MEDIA_ACCEPTANCE.md) after closing `EXT-001` & `EXT-002`. |
+| **EXT-004** | **LOW** | `apps/mobile/app.config.ts` | Expo Prebuild emits informational notice: `android: userInterfaceStyle: Install expo-system-ui in your project to enable this feature.` | Optional/non-blocking unless native system navigation bar theming customization is desired. |
