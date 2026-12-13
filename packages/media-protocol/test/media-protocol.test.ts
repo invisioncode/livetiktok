@@ -3,6 +3,7 @@ import type { MediaPublication } from "@tiktok-live/shared-types";
 import {
   SerializedSessionQueue,
   StaleAttemptError,
+  computeSubscriptionDelta,
   normalizeRtcStats,
   resolveAuthorizedTracks,
 } from "../src/index.js";
@@ -239,5 +240,47 @@ describe("normalizeRtcStats", () => {
       roundTripTimeMs: 42,
       candidatePairType: "srflx->host",
     });
+  });
+});
+
+describe("computeSubscriptionDelta", () => {
+  it("computes adds, removals, and RID updates without duplicating unchanged tracks", () => {
+    const delta = computeSubscriptionDelta(
+      [
+        {
+          publisherUserId: "host-1",
+          publisherSessionId: "sfu-host",
+          trackName: "host-cam",
+          kind: "video",
+          simulcast: { preferredRid: "h", priorityOrdering: "asciibetical", ridNotAvailable: "asciibetical" },
+        },
+        {
+          publisherUserId: "guest-2",
+          publisherSessionId: "sfu-g2",
+          trackName: "g2-mic",
+          kind: "audio",
+        },
+      ],
+      [
+        {
+          publisherSessionId: "sfu-host",
+          trackName: "host-cam",
+          mid: "0",
+          kind: "video",
+          preferredRid: "l",
+        },
+        {
+          publisherSessionId: "sfu-g1",
+          trackName: "g1-cam",
+          mid: "1",
+          kind: "video",
+          preferredRid: null,
+        },
+      ],
+    );
+
+    expect(delta.toAdd.map((t) => t.trackName)).toEqual(["g2-mic"]);
+    expect(delta.toRemove.map((t) => t.mid)).toEqual(["1"]);
+    expect(delta.toUpdate).toEqual([{ mid: "0", preferredRid: "h" }]);
   });
 });

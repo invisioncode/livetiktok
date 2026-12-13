@@ -26,7 +26,8 @@
     {
       "binding": "DB",
       "database_name": "tiktok-live-db",
-      "database_id": "00000000-0000-0000-0000-000000000000"
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "migrations"
     }
   ],
   "r2_buckets": [
@@ -38,13 +39,87 @@
   "kv_namespaces": [
     {
       "binding": "CONFIG_KV",
-      "id": "00000000000000000000000000000000"
+      "id": "00000000-0000-0000-0000-000000000000"
     }
   ],
   "vars": {
     "ENVIRONMENT": "development",
     "DEFAULT_STAGE_CAPACITY": "6",
     "HOST_RECONNECT_GRACE_SECONDS": "45",
-    "CORS_ALLOWED_ORIGINS": "http://localhost:5173,http://localhost:8081"
+    "CORS_ALLOWED_ORIGINS": "http://localhost:5173,http://localhost:5174,http://localhost:8081"
+  },
+  "env": {
+    "staging": {
+      "vars": {
+        "ENVIRONMENT": "staging",
+        "DEFAULT_STAGE_CAPACITY": "6",
+        "HOST_RECONNECT_GRACE_SECONDS": "45",
+        "CORS_ALLOWED_ORIGINS": "https://admin-staging.livetiktok.example"
+      },
+      "durable_objects": {
+        "bindings": [
+          {
+            "name": "ROOM_DO",
+            "class_name": "RoomDO"
+          }
+        ]
+      },
+      "d1_databases": [
+        {
+          "binding": "DB",
+          "database_name": "tiktok-live-db-staging",
+          "database_id": "00000000-0000-0000-0000-000000000000",
+          "migrations_dir": "migrations"
+        }
+      ],
+      "r2_buckets": [
+        {
+          "binding": "MEDIA_BUCKET",
+          "bucket_name": "tiktok-live-media-staging"
+        }
+      ],
+      "kv_namespaces": [
+        {
+          "binding": "CONFIG_KV",
+          "id": "00000000-0000-0000-0000-000000000000"
+        }
+      ]
+    },
+    "production": {
+      "vars": {
+        "ENVIRONMENT": "production",
+        "DEFAULT_STAGE_CAPACITY": "6",
+        "HOST_RECONNECT_GRACE_SECONDS": "45",
+        "CORS_ALLOWED_ORIGINS": "https://admin.livetiktok.example"
+      },
+      "durable_objects": {
+        "bindings": [
+          {
+            "name": "ROOM_DO",
+            "class_name": "RoomDO"
+          }
+        ]
+      },
+      "d1_databases": [
+        {
+          "binding": "DB",
+          "database_name": "tiktok-live-db-prod",
+          "database_id": "00000000-0000-0000-0000-000000000000",
+          "migrations_dir": "migrations"
+        }
+      ],
+      "r2_buckets": [
+        {
+          "binding": "MEDIA_BUCKET",
+          "bucket_name": "tiktok-live-media-prod"
+        }
+      ],
+      "kv_namespaces": [
+        {
+          "binding": "CONFIG_KV",
+          "id": "00000000-0000-0000-0000-000000000000"
+        }
+      ]
+    }
   }
 }

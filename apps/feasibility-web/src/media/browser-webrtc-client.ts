@@ -3,10 +3,16 @@ import {
   normalizeRtcStats,
   type NormalizedMediaStats,
 } from "@tiktok-live/media-protocol";
-import type { IceServerConfig, SfuNegotiationResponse } from "@tiktok-live/shared-types";
+import type {
+  IceServerConfig,
+  SfuNegotiationResponse,
+  SubscribeSyncResponse,
+  SubscribedTrackMapping,
+} from "@tiktok-live/shared-types";
 
 export interface RemoteMediaStreamEntry {
   trackId: string;
+  mid?: string | undefined;
   kind: "audio" | "video";
   stream: MediaStream;
 }
@@ -175,6 +181,7 @@ export class BrowserWebRtcClient {
         const stream = ev.streams[0] ?? new MediaStream([ev.track]);
         const entry: RemoteMediaStreamEntry = {
           trackId: ev.track.id,
+          mid: ev.transceiver?.mid ?? undefined,
           kind: ev.track.kind === "audio" ? "audio" : "video",
           stream,
         };
@@ -195,36 +202,51 @@ export class BrowserWebRtcClient {
     const pc = this.subPc;
 
     await this.queue.enqueue(sessionId, attemptId, async () => {
-      const res = await this.apiJson<{
-        authorizedTracks: Array<{ publisherSessionId: string; trackName: string }>;
-        sfu: SfuNegotiationResponse | null;
-      }>(`/api/v1/rooms/${this.roomId}/media/subscribe/tracks`, {
-        method: "POST",
-        body: JSON.stringify({ sessionId }),
-      });
-
-      const currentKeys = new Set(
-        res.authorizedTracks.map((t) => `${t.publisherSessionId}:${t.trackName}`),
-      );
-      if (
-        currentKeys.size === this.subscribedKeySet.size &&
-        Array.from(currentKeys).every((k) => this.subscribedKeySet.has(k))
-      ) {
-        return;
-      }
-      this.subscribedKeySet = currentKeys;
-
-      if (res.sfu?.requiresImmediateRenegotiation && res.sfu.sessionDescription) {
-        await pc.setRemoteDescription(res.sfu.sessionDescription);
-        const answer = await pc.createAnswer();
-        await pc.setLocalDescription(answer);
-        await this.apiJson(`/api/v1/rooms/${this.roomId}/media/sessions/${sessionId}/renegotiate`, {
-          method: "PUT",
-          body: JSON.stringify({ answerSdp: answer.sdp ?? "" }),
-        });
-        this.callbacks.onLog(
-          `[subPC] Renegotiated ${res.authorizedTracks.length} authorized remote tracks`,
+      for (let pass = 0; pass < 3; pass += 1) {
+        const res = await this.apiJson<SubscribeSyncResponse>(
+          `/api/v1/rooms/${this.roomId}/media/subscribe/tracks`,
+          {
+            method: "POST",
+            body: JSON.stringify({ sessionId }),
+          },
         );
+
+        const activeMids = new Set<string>(res.subscribedTracks.map((t: SubscribedTrackMapping) => t.mid));
+        let changed = false;
+        for (const [trackId, entry] of this.remoteEntries) {
+          const mid = (entry as RemoteMediaStreamEntry & { mid?: string }).mid;
+          if (mid && !activeMids.has(mid)) {
+            this.remoteEntries.delete(trackId);
+            changed = true;
+          }
+        }
+        if (changed) {
+          this.callbacks.onRemoteStreamsChanged(Array.from(this.remoteEntries.values()));
+        }
+
+        const currentKeys = new Set(
+          res.authorizedTracks.map((t) => `${t.publisherSessionId}:${t.trackName}`),
+        );
+        this.subscribedKeySet = currentKeys;
+
+        if (!res.sfu) {
+          return;
+        }
+
+        if (res.sfu.requiresImmediateRenegotiation && res.sfu.sessionDescription) {
+          await pc.setRemoteDescription(res.sfu.sessionDescription);
+          const answer = await pc.createAnswer();
+          await pc.setLocalDescription(answer);
+          await this.apiJson(`/api/v1/rooms/${this.roomId}/media/sessions/${sessionId}/renegotiate`, {
+            method: "PUT",
+            body: JSON.stringify({ answerSdp: answer.sdp ?? "" }),
+          });
+          this.callbacks.onLog(
+            `[subPC] Delta sync (+${res.delta.added}/-${res.delta.removed}/~${res.delta.updated})`,
+          );
+        } else {
+          return;
+        }
       }
     });
     this.startStatsLoop();

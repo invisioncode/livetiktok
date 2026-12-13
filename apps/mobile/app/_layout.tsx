@@ -1,17 +1,25 @@
 import { Stack } from "expo-router";
 import { StatusBar } from "expo-status-bar";
+import { AuthProvider } from "../src/context/AuthContext";
+import { COLORS } from "../src/theme/tokens";
 
 export default function RootLayout() {
   return (
-    <>
+    <AuthProvider>
       <StatusBar style="light" />
       <Stack
         screenOptions={{
-          headerStyle: { backgroundColor: "#0e0f14" },
-          headerTintColor: "#f8fafc",
-          contentStyle: { backgroundColor: "#0e0f14" },
+          headerStyle: { backgroundColor: COLORS.bg },
+          headerTintColor: COLORS.textPrimary,
+          contentStyle: { backgroundColor: COLORS.bg },
         }}
-      />
-    </>
+      >
+        <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
+        <Stack.Screen name="(auth)/login" options={{ title: "Sign In", headerShown: false }} />
+        <Stack.Screen name="(auth)/register" options={{ title: "Create Account" }} />
+        <Stack.Screen name="settings" options={{ title: "Settings" }} />
+        <Stack.Screen name="room/[roomId]" options={{ title: "Live Room" }} />
+      </Stack>
+    </AuthProvider>
   );
 }

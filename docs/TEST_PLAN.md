@@ -1,22 +1,21 @@
 # Test Plan & Verification Matrix
 
-## Verification Tiers
+**Last Updated:** 2026-12-13
 
-| Tier | Runner & Environment | Proves | Cannot Prove |
+## Verification Tiers (Strict Separation)
+
+| Tier | Runner & Environment | What It Proves | What It Cannot Prove |
 | :--- | :--- | :--- | :--- |
-| **Tier 1: Unit** | Vitest (`packages/media-protocol`) | Per-session FIFO SDP queue ordering, `attemptId` fencing, subscription policy track selection | DO SQLite atomicity, live WebRTC |
-| **Tier 2: Workers Runtime** | Vitest + `@cloudflare/vitest-plugin` (Miniflare DO SQLite, D1, R2, KV, mocked SFU) | `1+5` seat race atomicity, DO alarms, RBAC `403` guards, IDOR/nonce replay, SFU `406`/`410`/`425`/partial-batch recovery, chat isolation | Live SFU edge latency, real ICE/TURN, mobile codecs |
-| **Tier 3: Staging Feasibility & E2E** | Deployed/local Worker + staging SFU `appId` + `feasibility-web` + physical iOS/Android Expo Dev Builds | Real WebRTC 6-publisher + 20-viewer media, `RTCStatsReport`, iOS/Android audio routing, network switching | High-viewer control-plane saturation |
-| **Tier 4: Load & Profiling** | Multi-room stepped load + `workers-profiling` | Concurrent room stability, DO WebSocket fan-out CPU/memory, measured egress GB/hr | Physical thermal degradation without device soak |
+| **Tier 1: Unit (`test:unit`)** | Vitest (`packages/media-protocol`) | Per-session FIFO SDP queue ordering, `attemptId` fencing, viewer policy track filtering, subscription delta diffing (`computeSubscriptionDelta`), `RTCStatsReport` normalization | DO SQLite atomicity, D1 queries, live WebRTC |
+| **Tier 2: Workers Runtime (`test:workers`)** | Vitest + `@cloudflare/vitest-plugin` (Miniflare DO SQLite, D1 `0001_initial.sql`, R2, KV, mocked `rtc.live.cloudflare.com`) | `1+5` seat race atomicity, DO alarms, RBAC `403`, PBKDF2 auth & rotating sessions, R2 upload/retrieval, KV discovery cache, Admin RBAC/audit/guardrails, SFU delta sync & `RENEGOTIATION_PENDING`, `1+5` publishers + `20` viewers across `2` concurrent rooms | Real Cloudflare SFU edge latency, live ICE/STUN/TURN, mobile hardware codecs |
+| **Tier 3: Build & CNG Validation** | `tsc --noEmit`, Vite build, `expo export`, `expo prebuild --clean --no-install` | Strict TypeScript across all 6 workspaces, web bundle integrity, Android native project manifest/permissions/Gradle autolinking, zero client secrets | Native Gradle/Xcode compilation, physical camera/audio routing |
+| **Tier 4: Staging Real-Media & Device Soak** | Deployed/local API + real `SFU_APP_ID`/`SFU_APP_SECRET` + `scripts/staging-media-proof.mjs` + EAS Dev Builds on physical iPhone & Android | Real `1 host + 5 guests + 20 viewers` audio/video delivery, `RTCStatsReport`, cellular/Wi-Fi switching, Bluetooth/speaker routing | Requires staging Cloudflare SFU keys + EAS / physical devices |
 
-## Phase 1 Acceptance Criteria (10-Point Feasibility Proof)
-1. 6 independent real WebRTC publishers (`1` host + `5` guests) publish audio/video to the same room simultaneously.
-2. At least 20 viewer clients join and receive authorized stage media.
-3. Viewers cannot publish tracks (`403` before any SFU API call).
-4. Host can approve a viewer's guest request and the guest publishes media.
-5. Host can reject a guest request cleanly.
-6. Host can remove an active guest; SFU tracks close and the slot becomes reusable.
-7. Guest can leave the stage and reconnect after network drop.
-8. Host disconnect enters `HOST_RECONNECTING` grace window (`45s`) and either recovers on reconnect or ends cleanly on alarm expiry.
-9. Multiple rooms operate concurrently with zero cross-room state bleed.
-10. Simultaneous participant changes do not cause unhandled `406` SDP race failures.
+## Phase 1–5 Automated Coverage Map
+- `packages/media-protocol/test/media-protocol.test.ts` (9 tests)
+- `apps/api/test/room-lifecycle-and-stage.test.ts` (4 tests)
+- `apps/api/test/sfu-negotiation-and-faults.test.ts` (3 tests)
+- `apps/api/test/security-and-chat-isolation.test.ts` (4 tests)
+- `apps/api/test/sfu-delta-and-scale.test.ts` (2 tests — delta sync & 6 publishers + 20 viewers + 2 rooms)
+- `apps/api/test/auth-d1-and-discovery.test.ts` (2 tests — D1 auth, R2 upload, discovery feed, invite notifications, blocking)
+- `apps/api/test/admin-and-security-hardening.test.ts` (3 tests — admin RBAC, monitoring, force-end, suspend, guardrails, audit logs, CORS, body limit)

@@ -1,22 +1,27 @@
 import { DurableObject } from "cloudflare:workers";
-import { resolveAuthorizedTracks } from "@tiktok-live/media-protocol";
-import type { AuthorizedRemoteTrack } from "@tiktok-live/media-protocol";
 import {
-  WsClientMessageSchema,
-  type AudiencePresence,
-  type AudienceSubscriptionPolicy,
-  type ChatMessage,
-  type GuestInvitation,
-  type GuestJoinRequest,
-  type MediaPublication,
-  type ModeratorPermission,
-  type RoomParticipant,
-  type RoomRole,
-  type RoomStateSnapshot,
-  type RoomStatus,
-  type StageMember,
-  type WsServerEvent,
+  computeSubscriptionDelta,
+  resolveAuthorizedTracks,
+  type AuthorizedRemoteTrack,
+  type ExistingRemoteSubscription,
+} from "@tiktok-live/media-protocol";
+import type {
+  AudiencePresence,
+  AudienceSubscriptionPolicy,
+  ChatMessage,
+  GuestInvitation,
+  GuestJoinRequest,
+  MediaPublication,
+  ModeratorPermission,
+  RoomParticipant,
+  RoomRole,
+  RoomStateSnapshot,
+  RoomStatus,
+  StageMember,
+  SubscribedTrackMapping,
+  WsServerEvent,
 } from "@tiktok-live/shared-types";
+import { WsClientMessageSchema } from "@tiktok-live/shared-types";
 import { generateOpaqueNonce, sha256Hex } from "../auth/tokens.js";
 import type { AppEnv } from "../env.js";
 
@@ -153,7 +158,23 @@ export class RoomDO extends DurableObject<AppEnv> {
           session_id TEXT PRIMARY KEY,
           user_id TEXT NOT NULL,
           session_kind TEXT NOT NULL,
+          status TEXT NOT NULL DEFAULT 'active',
+          in_flight_until INTEGER,
+          pending_renegotiation INTEGER NOT NULL DEFAULT 0,
+          lock_epoch INTEGER NOT NULL DEFAULT 0,
           created_at INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS session_subscriptions (
+          session_id TEXT NOT NULL,
+          publisher_user_id TEXT NOT NULL,
+          publisher_session_id TEXT NOT NULL,
+          track_name TEXT NOT NULL,
+          mid TEXT NOT NULL,
+          kind TEXT NOT NULL,
+          preferred_rid TEXT,
+          status TEXT NOT NULL DEFAULT 'active',
+          updated_at INTEGER NOT NULL,
+          PRIMARY KEY (session_id, publisher_session_id, track_name)
         );
         CREATE TABLE IF NOT EXISTS moderator_permissions (
           user_id TEXT PRIMARY KEY,
@@ -185,6 +206,25 @@ export class RoomDO extends DurableObject<AppEnv> {
           count INTEGER NOT NULL
         );
       `);
+      // Safe additive column migration for pre-existing local DO SQLite files
+      const cols = new Set(
+        this.ctx.storage.sql
+          .exec<{ name: string }>("PRAGMA table_info(session_ownership)")
+          .toArray()
+          .map((c) => c.name),
+      );
+      if (!cols.has("status")) {
+        this.ctx.storage.sql.exec("ALTER TABLE session_ownership ADD COLUMN status TEXT NOT NULL DEFAULT 'active'");
+      }
+      if (!cols.has("in_flight_until")) {
+        this.ctx.storage.sql.exec("ALTER TABLE session_ownership ADD COLUMN in_flight_until INTEGER");
+      }
+      if (!cols.has("pending_renegotiation")) {
+        this.ctx.storage.sql.exec("ALTER TABLE session_ownership ADD COLUMN pending_renegotiation INTEGER NOT NULL DEFAULT 0");
+      }
+      if (!cols.has("lock_epoch")) {
+        this.ctx.storage.sql.exec("ALTER TABLE session_ownership ADD COLUMN lock_epoch INTEGER NOT NULL DEFAULT 0");
+      }
     });
   }
 
@@ -904,9 +944,14 @@ export class RoomDO extends DurableObject<AppEnv> {
     if (!meta) return fail(404, "ROOM_NOT_FOUND", "Room does not exist");
     const now = Date.now();
     this.ctx.storage.sql.exec(
-      `INSERT INTO session_ownership (session_id, user_id, session_kind, created_at)
-       VALUES (?, ?, ?, ?)
-       ON CONFLICT(session_id) DO UPDATE SET user_id = excluded.user_id`,
+      `INSERT INTO session_ownership (
+         session_id, user_id, session_kind, status, in_flight_until, pending_renegotiation, lock_epoch, created_at
+       ) VALUES (?, ?, ?, 'active', NULL, 0, 0, ?)
+       ON CONFLICT(session_id) DO UPDATE SET
+         user_id = excluded.user_id,
+         status = 'active',
+         in_flight_until = NULL,
+         pending_renegotiation = 0`,
       input.sessionId,
       input.userId,
       input.sessionKind,
@@ -923,16 +968,174 @@ export class RoomDO extends DurableObject<AppEnv> {
     return ok(undefined);
   }
 
-  async verifySessionOwner(input: { sessionId: string; userId: string }): Promise<RoomResult<{ sessionKind: "pub" | "sub" }>> {
+  async verifySessionOwner(input: { sessionId: string; userId: string }): Promise<RoomResult<{ sessionKind: "pub" | "sub"; status: string }>> {
+    const row = this.ctx.storage.sql
+      .exec<{ user_id: string; session_kind: string; status: string }>(
+        "SELECT user_id, session_kind, status FROM session_ownership WHERE session_id = ?",
+        input.sessionId,
+      )
+      .toArray()[0];
+    if (!row) return fail(404, "SESSION_NOT_FOUND", "Unknown media session for this room");
+    if (row.user_id !== input.userId) return fail(403, "FORBIDDEN", "Session does not belong to caller");
+    if (row.status !== "active") return fail(410, "SFU_SESSION_EXPIRED", "Media session is closed; create a new session");
+    return ok({ sessionKind: row.session_kind as "pub" | "sub", status: row.status });
+  }
+
+  async beginSessionMutation(input: {
+    sessionId: string;
+    userId: string;
+    requiredKind?: "pub" | "sub";
+    allowDuringPendingRenegotiation?: boolean;
+  }): Promise<RoomResult<{ sessionKind: "pub" | "sub"; lockEpoch: number }>> {
+    const row = this.ctx.storage.sql
+      .exec<{
+        user_id: string;
+        session_kind: string;
+        status: string;
+        in_flight_until: number | null;
+        pending_renegotiation: number;
+        lock_epoch: number;
+      }>(
+        "SELECT user_id, session_kind, status, in_flight_until, pending_renegotiation, lock_epoch FROM session_ownership WHERE session_id = ?",
+        input.sessionId,
+      )
+      .toArray()[0];
+
+    if (!row) return fail(404, "SESSION_NOT_FOUND", "Unknown media session for this room");
+    if (row.user_id !== input.userId) return fail(403, "FORBIDDEN", "Session does not belong to caller");
+    if (row.status !== "active") return fail(410, "SFU_SESSION_EXPIRED", "Media session is closed; recreate session");
+    if (input.requiredKind && row.session_kind !== input.requiredKind) {
+      return fail(403, "FORBIDDEN", `Operation invalid on ${row.session_kind} session`);
+    }
+
+    const now = Date.now();
+    if (!input.allowDuringPendingRenegotiation && row.pending_renegotiation === 1) {
+      return fail(409, "RENEGOTIATION_PENDING", "Session has a pending SDP renegotiation; complete /renegotiate first");
+    }
+    if (row.in_flight_until !== null && row.in_flight_until > now) {
+      return fail(409, "SESSION_BUSY", "Another negotiation is in progress on this session");
+    }
+
+    const nextEpoch = row.lock_epoch + 1;
+    this.ctx.storage.sql.exec(
+      "UPDATE session_ownership SET in_flight_until = ?, lock_epoch = ? WHERE session_id = ?",
+      now + 15_000,
+      nextEpoch,
+      input.sessionId,
+    );
+    return ok({ sessionKind: row.session_kind as "pub" | "sub", lockEpoch: nextEpoch });
+  }
+
+  async releaseSessionMutation(input: {
+    sessionId: string;
+    lockEpoch: number;
+    pendingRenegotiation?: boolean;
+  }): Promise<RoomResult<void>> {
+    if (input.pendingRenegotiation !== undefined) {
+      this.ctx.storage.sql.exec(
+        "UPDATE session_ownership SET in_flight_until = NULL, pending_renegotiation = ? WHERE session_id = ? AND lock_epoch = ?",
+        input.pendingRenegotiation ? 1 : 0,
+        input.sessionId,
+        input.lockEpoch,
+      );
+    } else {
+      this.ctx.storage.sql.exec(
+        "UPDATE session_ownership SET in_flight_until = NULL WHERE session_id = ? AND lock_epoch = ?",
+        input.sessionId,
+        input.lockEpoch,
+      );
+    }
+    return ok(undefined);
+  }
+
+  async completeSessionRenegotiation(input: {
+    sessionId: string;
+    userId: string;
+    lockEpoch: number;
+    ok: boolean;
+  }): Promise<RoomResult<void>> {
+    const now = Date.now();
+    if (input.ok) {
+      this.ctx.storage.sql.exec(
+        "UPDATE session_ownership SET pending_renegotiation = 0, in_flight_until = NULL WHERE session_id = ? AND user_id = ? AND lock_epoch = ?",
+        input.sessionId,
+        input.userId,
+        input.lockEpoch,
+      );
+    } else {
+      await this.invalidateMediaSession({ sessionId: input.sessionId, userId: input.userId });
+      void now;
+    }
+    return ok(undefined);
+  }
+
+  async invalidateMediaSession(input: {
+    sessionId: string;
+    userId?: string;
+  }): Promise<RoomResult<void>> {
     const row = this.ctx.storage.sql
       .exec<{ user_id: string; session_kind: string }>(
         "SELECT user_id, session_kind FROM session_ownership WHERE session_id = ?",
         input.sessionId,
       )
       .toArray()[0];
-    if (!row) return fail(404, "SESSION_NOT_FOUND", "Unknown media session for this room");
-    if (row.user_id !== input.userId) return fail(403, "FORBIDDEN", "Session does not belong to caller");
-    return ok({ sessionKind: row.session_kind as "pub" | "sub" });
+    if (!row) return fail(404, "SESSION_NOT_FOUND", "Session not found");
+    if (input.userId && row.user_id !== input.userId) {
+      return fail(403, "FORBIDDEN", "Session belongs to another user");
+    }
+
+    const now = Date.now();
+    this.ctx.storage.sql.exec(
+      "UPDATE session_ownership SET status = 'closed', in_flight_until = NULL, pending_renegotiation = 0 WHERE session_id = ?",
+      input.sessionId,
+    );
+    this.ctx.storage.sql.exec(
+      "UPDATE session_subscriptions SET status = 'inactive', updated_at = ? WHERE session_id = ?",
+      now,
+      input.sessionId,
+    );
+
+    if (row.session_kind === "pub") {
+      const activeCount = this.ctx.storage.sql
+        .exec<{ cnt: number }>(
+          "SELECT COUNT(*) AS cnt FROM media_publications WHERE pub_session_id = ? AND status = 'active'",
+          input.sessionId,
+        )
+        .one().cnt;
+      if (activeCount > 0) {
+        this.ctx.storage.sql.exec(
+          "UPDATE media_publications SET status = 'inactive', updated_at = ? WHERE pub_session_id = ?",
+          now,
+          input.sessionId,
+        );
+        this.bumpRevision(now);
+        this.broadcast({ type: "room.state_updated", snapshot: this.buildSnapshot() });
+      }
+    }
+    return ok(undefined);
+  }
+
+  async closePublishedTracks(input: {
+    userId: string;
+    sessionId: string;
+    mids: string[];
+  }): Promise<RoomResult<RoomStateSnapshot>> {
+    const meta = this.getMeta();
+    if (!meta) return fail(404, "ROOM_NOT_FOUND", "Room does not exist");
+    const now = Date.now();
+    for (const mid of input.mids) {
+      this.ctx.storage.sql.exec(
+        "UPDATE media_publications SET status = 'inactive', updated_at = ? WHERE user_id = ? AND pub_session_id = ? AND mid = ?",
+        now,
+        input.userId,
+        input.sessionId,
+        mid,
+      );
+    }
+    this.bumpRevision(now);
+    const snapshot = this.buildSnapshot();
+    this.broadcast({ type: "room.state_updated", snapshot });
+    return ok(snapshot);
   }
 
   async commitPublications(input: {
@@ -1031,6 +1234,200 @@ export class RoomDO extends DurableObject<AppEnv> {
       ...(input.preferredRid ? { preferredRid: input.preferredRid } : {}),
     });
     return ok({ tracks, snapshot });
+  }
+
+  private readActiveSessionSubscriptions(sessionId: string): SubscribedTrackMapping[] {
+    return this.ctx.storage.sql
+      .exec<{
+        publisher_user_id: string;
+        publisher_session_id: string;
+        track_name: string;
+        mid: string;
+        kind: string;
+        preferred_rid: string | null;
+      }>(
+        "SELECT publisher_user_id, publisher_session_id, track_name, mid, kind, preferred_rid FROM session_subscriptions WHERE session_id = ? AND status = 'active' ORDER BY updated_at ASC",
+        sessionId,
+      )
+      .toArray()
+      .map((r) => ({
+        publisherUserId: r.publisher_user_id,
+        publisherSessionId: r.publisher_session_id,
+        trackName: r.track_name,
+        mid: r.mid,
+        kind: r.kind as "audio" | "video",
+        ...(r.preferred_rid ? { preferredRid: r.preferred_rid } : {}),
+      }));
+  }
+
+  async planSubscriptionSync(input: {
+    sessionId: string;
+    userId: string;
+    preferredRid?: string;
+  }): Promise<
+    RoomResult<{
+      hasChanges: boolean;
+      lockEpoch: number;
+      authorizedTracks: AuthorizedRemoteTrack[];
+      subscribedTracks: SubscribedTrackMapping[];
+      toAdd: AuthorizedRemoteTrack[];
+      toRemove: ExistingRemoteSubscription[];
+      toUpdate: Array<{ mid: string; preferredRid: string }>;
+    }>
+  > {
+    const meta = this.getMeta();
+    if (!meta) return fail(404, "ROOM_NOT_FOUND", "Room does not exist");
+    if (meta.room_status === "ENDED") return fail(410, "ROOM_ENDED", "Room has ended");
+    if (this.isBlocked(input.userId)) return fail(403, "USER_BLOCKED", "User is blocked");
+
+    const own = this.ctx.storage.sql
+      .exec<{
+        user_id: string;
+        session_kind: string;
+        status: string;
+        in_flight_until: number | null;
+        pending_renegotiation: number;
+        lock_epoch: number;
+      }>(
+        "SELECT user_id, session_kind, status, in_flight_until, pending_renegotiation, lock_epoch FROM session_ownership WHERE session_id = ?",
+        input.sessionId,
+      )
+      .toArray()[0];
+
+    if (!own) return fail(404, "SESSION_NOT_FOUND", "Unknown media session for this room");
+    if (own.user_id !== input.userId) return fail(403, "FORBIDDEN", "Session does not belong to caller");
+    if (own.status !== "active") return fail(410, "SFU_SESSION_EXPIRED", "Subscribe session closed; recreate session");
+    if (own.session_kind !== "sub") return fail(403, "FORBIDDEN", "Cannot subscribe on a publish session");
+
+    const snapshot = this.buildSnapshot();
+    const role = this.getEffectiveRole(input.userId, meta);
+    const authorizedTracks = resolveAuthorizedTracks({
+      viewerRole: role,
+      viewerUserId: input.userId,
+      hostUserId: meta.host_user_id,
+      activeSpeakerUserId: meta.active_speaker_user_id,
+      policy: meta.audience_subscription_policy as AudienceSubscriptionPolicy,
+      publications: snapshot.media_publications,
+      ...(input.preferredRid ? { preferredRid: input.preferredRid } : {}),
+    });
+
+    const subscribedTracks = this.readActiveSessionSubscriptions(input.sessionId);
+    const delta = computeSubscriptionDelta(
+      authorizedTracks,
+      subscribedTracks.map((s) => ({
+        publisherSessionId: s.publisherSessionId,
+        trackName: s.trackName,
+        mid: s.mid,
+        kind: s.kind,
+        preferredRid: s.preferredRid ?? null,
+      })),
+    );
+
+    const hasChanges =
+      delta.toAdd.length > 0 || delta.toRemove.length > 0 || delta.toUpdate.length > 0;
+    if (!hasChanges) {
+      return ok({
+        hasChanges: false,
+        lockEpoch: 0,
+        authorizedTracks,
+        subscribedTracks,
+        toAdd: [],
+        toRemove: [],
+        toUpdate: [],
+      });
+    }
+
+    const now = Date.now();
+    if (own.pending_renegotiation === 1) {
+      return fail(409, "RENEGOTIATION_PENDING", "Session has a pending SDP renegotiation");
+    }
+    if (own.in_flight_until !== null && own.in_flight_until > now) {
+      return fail(409, "SESSION_BUSY", "Subscription sync already in progress on this session");
+    }
+
+    const nextEpoch = own.lock_epoch + 1;
+    this.ctx.storage.sql.exec(
+      "UPDATE session_ownership SET in_flight_until = ?, lock_epoch = ? WHERE session_id = ?",
+      now + 15_000,
+      nextEpoch,
+      input.sessionId,
+    );
+
+    return ok({
+      hasChanges: true,
+      lockEpoch: nextEpoch,
+      authorizedTracks,
+      subscribedTracks,
+      toAdd: delta.toAdd,
+      toRemove: delta.toRemove,
+      toUpdate: delta.toUpdate,
+    });
+  }
+
+  async commitSubscriptionSync(input: {
+    sessionId: string;
+    lockEpoch: number;
+    removedMids: string[];
+    addedTracks: Array<{
+      publisherUserId: string;
+      publisherSessionId: string;
+      trackName: string;
+      mid: string;
+      kind: "audio" | "video";
+      preferredRid?: string;
+    }>;
+    updatedTracks: Array<{ mid: string; preferredRid: string }>;
+    pendingRenegotiation: boolean;
+  }): Promise<RoomResult<{ subscribedTracks: SubscribedTrackMapping[] }>> {
+    const now = Date.now();
+    for (const mid of input.removedMids) {
+      this.ctx.storage.sql.exec(
+        "DELETE FROM session_subscriptions WHERE session_id = ? AND mid = ?",
+        input.sessionId,
+        mid,
+      );
+    }
+
+    for (const track of input.addedTracks) {
+      this.ctx.storage.sql.exec(
+        `INSERT INTO session_subscriptions (
+           session_id, publisher_user_id, publisher_session_id, track_name, mid, kind, preferred_rid, status, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?)
+         ON CONFLICT(session_id, publisher_session_id, track_name) DO UPDATE SET
+           mid = excluded.mid,
+           kind = excluded.kind,
+           preferred_rid = excluded.preferred_rid,
+           status = 'active',
+           updated_at = excluded.updated_at`,
+        input.sessionId,
+        track.publisherUserId,
+        track.publisherSessionId,
+        track.trackName,
+        track.mid,
+        track.kind,
+        track.preferredRid ?? null,
+        now,
+      );
+    }
+
+    for (const upd of input.updatedTracks) {
+      this.ctx.storage.sql.exec(
+        "UPDATE session_subscriptions SET preferred_rid = ?, updated_at = ? WHERE session_id = ? AND mid = ?",
+        upd.preferredRid,
+        now,
+        input.sessionId,
+        upd.mid,
+      );
+    }
+
+    this.ctx.storage.sql.exec(
+      "UPDATE session_ownership SET in_flight_until = NULL, pending_renegotiation = ? WHERE session_id = ? AND lock_epoch = ?",
+      input.pendingRenegotiation ? 1 : 0,
+      input.sessionId,
+      input.lockEpoch,
+    );
+
+    return ok({ subscribedTracks: this.readActiveSessionSubscriptions(input.sessionId) });
   }
 
   private removeStageSeatSync(targetUserId: string, now: number): { pubSessionId: string | null; mids: string[] } {
@@ -1251,6 +1648,146 @@ export class RoomDO extends DurableObject<AppEnv> {
     );
     this.broadcast({ type: "chat.deleted", messageId: input.messageId, deletedBy: input.actorUserId });
     return ok({ messageId: input.messageId });
+  }
+
+  async assignRole(input: {
+    actorUserId: string;
+    targetUserId: string;
+    role: "CO_HOST" | "MODERATOR" | "VIEWER" | "GUEST";
+  }): Promise<RoomResult<RoomStateSnapshot>> {
+    const meta = this.getMeta();
+    if (!meta) return fail(404, "ROOM_NOT_FOUND", "Room does not exist");
+    if (meta.room_status === "ENDED") return fail(410, "ROOM_ENDED", "Room has ended");
+    if (input.actorUserId !== meta.host_user_id) {
+      return fail(403, "FORBIDDEN", "Only HOST may assign room roles");
+    }
+    if (input.targetUserId === meta.host_user_id) {
+      return fail(403, "FORBIDDEN", "Cannot reassign HOST role");
+    }
+
+    const now = Date.now();
+    if (input.role === "MODERATOR") {
+      this.ctx.storage.sql.exec(
+        `INSERT INTO moderator_permissions (user_id, can_delete_chat, can_mute_guest, can_kick_viewer, granted_by, granted_at)
+         VALUES (?, 1, 1, 1, ?, ?)
+         ON CONFLICT(user_id) DO UPDATE SET granted_by = excluded.granted_by, granted_at = excluded.granted_at`,
+        input.targetUserId,
+        input.actorUserId,
+        now,
+      );
+      this.ctx.storage.sql.exec(
+        "UPDATE participants SET role = 'MODERATOR' WHERE user_id = ?",
+        input.targetUserId,
+      );
+    } else if (input.role === "VIEWER") {
+      this.ctx.storage.sql.exec("DELETE FROM moderator_permissions WHERE user_id = ?", input.targetUserId);
+      const stage = this.ctx.storage.sql
+        .exec<{ user_id: string }>("SELECT user_id FROM stage_members WHERE user_id = ?", input.targetUserId)
+        .toArray()[0];
+      if (!stage) {
+        this.ctx.storage.sql.exec(
+          "UPDATE participants SET role = 'VIEWER' WHERE user_id = ?",
+          input.targetUserId,
+        );
+      }
+    } else if (input.role === "CO_HOST" || input.role === "GUEST") {
+      const stage = this.ctx.storage.sql
+        .exec<StageMemberRow>("SELECT * FROM stage_members WHERE user_id = ?", input.targetUserId)
+        .toArray()[0];
+      if (!stage) {
+        return fail(409, "NOT_ON_STAGE", "User must hold a stage seat before assigning CO_HOST/GUEST");
+      }
+      this.ctx.storage.sql.exec(
+        "UPDATE stage_members SET role = ?, updated_at = ? WHERE user_id = ?",
+        input.role,
+        now,
+        input.targetUserId,
+      );
+      this.ctx.storage.sql.exec(
+        "UPDATE participants SET role = ? WHERE user_id = ?",
+        input.role,
+        input.targetUserId,
+      );
+    }
+
+    this.bumpRevision(now);
+    const snapshot = this.buildSnapshot();
+    this.broadcast({ type: "room.state_updated", snapshot });
+    return ok(snapshot);
+  }
+
+  async blockUser(input: {
+    actorUserId: string;
+    targetUserId: string;
+    reason?: string;
+  }): Promise<RoomResult<{ snapshot: RoomStateSnapshot; cleanup: { pubSessionId: string | null; mids: string[] } }>> {
+    const meta = this.getMeta();
+    if (!meta) return fail(404, "ROOM_NOT_FOUND", "Room does not exist");
+    if (input.targetUserId === meta.host_user_id) {
+      return fail(403, "FORBIDDEN", "Cannot block room host");
+    }
+
+    const actorRole = this.getEffectiveRole(input.actorUserId, meta);
+    const targetRole = this.getEffectiveRole(input.targetUserId, meta);
+    if (actorRole !== "HOST" && actorRole !== "CO_HOST" && actorRole !== "MODERATOR") {
+      return fail(403, "FORBIDDEN", "Insufficient permissions to block user");
+    }
+    if (actorRole === "CO_HOST" && targetRole === "CO_HOST") {
+      return fail(403, "FORBIDDEN", "CO_HOST cannot block another CO_HOST");
+    }
+    if (actorRole === "MODERATOR" && (targetRole === "CO_HOST" || targetRole === "MODERATOR")) {
+      return fail(403, "FORBIDDEN", "MODERATOR cannot block CO_HOST or MODERATOR");
+    }
+
+    const now = Date.now();
+    this.ctx.storage.sql.exec(
+      `INSERT INTO blocked_users (user_id, blocked_by, reason, created_at)
+       VALUES (?, ?, ?, ?)
+       ON CONFLICT(user_id) DO UPDATE SET blocked_by = excluded.blocked_by, reason = excluded.reason`,
+      input.targetUserId,
+      input.actorUserId,
+      input.reason ?? null,
+      now,
+    );
+    this.ctx.storage.sql.exec("DELETE FROM moderator_permissions WHERE user_id = ?", input.targetUserId);
+    const cleanup = this.removeStageSeatSync(input.targetUserId, now);
+    this.ctx.storage.sql.exec(
+      "UPDATE participants SET connected = 0, role = 'VIEWER' WHERE user_id = ?",
+      input.targetUserId,
+    );
+
+    this.bumpRevision(now);
+    const snapshot = this.buildSnapshot();
+    this.broadcast({
+      type: "user.blocked",
+      userId: input.targetUserId,
+      ...(input.reason ? { reason: input.reason } : {}),
+    });
+    this.broadcast({ type: "room.state_updated", snapshot });
+
+    for (const ws of this.ctx.getWebSockets()) {
+      const att = ws.deserializeAttachment() as SocketAttachment | null;
+      if (att?.userId === input.targetUserId) {
+        try {
+          ws.close(4003, input.reason ?? "Blocked from room");
+        } catch {
+          // Ignore closed socket
+        }
+      }
+    }
+
+    return ok({ snapshot, cleanup });
+  }
+
+  async forceEndByAdmin(input: {
+    reason: string;
+  }): Promise<RoomResult<{ snapshot: RoomStateSnapshot; cleanupSessions: Array<{ sessionId: string; mids: string[] }> }>> {
+    const meta = this.getMeta();
+    if (!meta) return fail(404, "ROOM_NOT_FOUND", "Room does not exist");
+    if (meta.room_status === "ENDED") {
+      return ok({ snapshot: this.buildSnapshot(), cleanupSessions: [] });
+    }
+    return ok(this.performRoomEnd(input.reason));
   }
 
   async endRoom(input: {

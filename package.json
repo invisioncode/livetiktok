@@ -13,8 +13,10 @@
     "test:workers": "npm --workspace=@tiktok-live/api run test",
     "test": "npm run test:unit && npm run test:workers",
     "build:feasibility": "npm --workspace=@tiktok-live/feasibility-web run build",
+    "build:admin": "npm --workspace=@tiktok-live/admin run build",
     "dev:api": "npm --workspace=@tiktok-live/api run dev",
-    "dev:feasibility": "npm --workspace=@tiktok-live/feasibility-web run dev"
+    "dev:feasibility": "npm --workspace=@tiktok-live/feasibility-web run dev",
+    "dev:admin": "npm --workspace=@tiktok-live/admin run dev"
   },
   "devDependencies": {
     "typescript": "^5.8.3",

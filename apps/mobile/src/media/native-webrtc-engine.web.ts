@@ -3,10 +3,18 @@ import {
   normalizeRtcStats,
   type NormalizedMediaStats,
 } from "@tiktok-live/media-protocol";
-import type { IceServerConfig, SfuNegotiationResponse } from "@tiktok-live/shared-types";
+import type {
+  IceServerConfig,
+  SfuNegotiationResponse,
+  SubscribeSyncResponse,
+  SubscribedTrackMapping,
+} from "@tiktok-live/shared-types";
 
 export interface NativeRemoteStreamEntry {
   trackId: string;
+  mid: string | null;
+  publisherUserId: string | null;
+  trackName: string | null;
   kind: "audio" | "video";
   streamUrl: string;
   webStream?: unknown;
@@ -16,7 +24,15 @@ export interface NativeEngineCallbacks {
   onLocalStreamUrl: (url: string | null, webStream?: unknown) => void;
   onRemoteStreamsChanged: (entries: NativeRemoteStreamEntry[]) => void;
   onStats: (pubStats: NormalizedMediaStats | null, subStats: NormalizedMediaStats | null) => void;
+  onConnectionState?: (role: "pub" | "sub", state: string) => void;
   onLog: (line: string) => void;
+}
+
+export async function ensureStageMediaPermissions(): Promise<{
+  cameraGranted: boolean;
+  micGranted: boolean;
+}> {
+  return { cameraGranted: true, micGranted: true };
 }
 
 export class NativeWebRtcEngine {
@@ -34,8 +50,14 @@ export class NativeWebRtcEngine {
   private subAttemptId = 0;
   private localStream: MediaStream | null = null;
   private remoteEntries = new Map<string, NativeRemoteStreamEntry>();
-  private subscribedKeys = new Set<string>();
+  private midMapping = new Map<string, SubscribedTrackMapping>();
   private statsTimer: ReturnType<typeof setInterval> | null = null;
+
+  private selfAudioMuted = false;
+  private selfVideoMuted = false;
+  private hostAudioMuted = false;
+  private hostVideoMuted = false;
+  private disposed = false;
 
   constructor(input: {
     apiBaseUrl: string;
@@ -61,7 +83,13 @@ export class NativeWebRtcEngine {
     const data = text ? (JSON.parse(text) as Record<string, unknown>) : {};
     if (!res.ok) {
       const errObj = data.error as { code?: string; message?: string } | undefined;
-      throw new Error(`${errObj?.code ?? res.status}: ${errObj?.message ?? "Request failed"}`);
+      const err = new Error(`${errObj?.code ?? res.status}: ${errObj?.message ?? "Request failed"}`) as Error & {
+        status?: number;
+        code?: string;
+      };
+      err.status = res.status;
+      if (errObj?.code) err.code = errObj.code;
+      throw err;
     }
     return data as T;
   }
@@ -74,9 +102,56 @@ export class NativeWebRtcEngine {
     return res.iceServers;
   }
 
+  private applyEffectiveLocalTrackState(): void {
+    if (!this.localStream) return;
+    const allowAudio = !this.selfAudioMuted && !this.hostAudioMuted;
+    const allowVideo = !this.selfVideoMuted && !this.hostVideoMuted;
+    for (const track of this.localStream.getAudioTracks()) track.enabled = allowAudio;
+    for (const track of this.localStream.getVideoTracks()) track.enabled = allowVideo;
+  }
+
+  setAudioMuted(muted: boolean): void {
+    this.selfAudioMuted = muted;
+    this.applyEffectiveLocalTrackState();
+  }
+
+  setVideoMuted(muted: boolean): void {
+    this.selfVideoMuted = muted;
+    this.applyEffectiveLocalTrackState();
+  }
+
+  enforceHostMute(hostAudioMuted: boolean, hostVideoMuted: boolean): void {
+    this.hostAudioMuted = hostAudioMuted;
+    this.hostVideoMuted = hostVideoMuted;
+    this.applyEffectiveLocalTrackState();
+  }
+
+  flipCamera(): boolean {
+    return false;
+  }
+
+  async handleAppStateChange(nextState: "active" | "background" | "inactive"): Promise<void> {
+    if (nextState === "active" && !this.disposed) {
+      await this.syncSubscriptions().catch(() => undefined);
+    }
+  }
+
+  private emitRemoteEntries(): void {
+    const hydrated = Array.from(this.remoteEntries.values()).map((entry) => {
+      const mapping = entry.mid ? this.midMapping.get(entry.mid) : undefined;
+      return {
+        ...entry,
+        publisherUserId: mapping?.publisherUserId ?? entry.publisherUserId,
+        trackName: mapping?.trackName ?? entry.trackName,
+      };
+    });
+    this.callbacks.onRemoteStreamsChanged(hydrated);
+  }
+
   private startStatsPolling(): void {
     if (this.statsTimer) return;
     this.statsTimer = setInterval(async () => {
+      if (this.disposed) return;
       try {
         const pubStats = this.pubPc ? normalizeRtcStats(await this.pubPc.getStats()) : null;
         const subStats = this.subPc ? normalizeRtcStats(await this.subPc.getStats()) : null;
@@ -87,13 +162,21 @@ export class NativeWebRtcEngine {
     }, 2500);
   }
 
-  async startPublishing(userId: string): Promise<void> {
+  async startPublishing(
+    userId: string,
+    options?: { initialAudioMuted?: boolean; initialVideoMuted?: boolean },
+  ): Promise<void> {
+    if (this.disposed) return;
+    if (options?.initialAudioMuted !== undefined) this.selfAudioMuted = options.initialAudioMuted;
+    if (options?.initialVideoMuted !== undefined) this.selfVideoMuted = options.initialVideoMuted;
+
     const iceServers = await this.fetchIceServers();
     const stream = await navigator.mediaDevices.getUserMedia({
       audio: true,
       video: { width: { ideal: 540 }, height: { ideal: 960 }, frameRate: { ideal: 24 } },
     });
     this.localStream = stream;
+    this.applyEffectiveLocalTrackState();
     this.callbacks.onLocalStreamUrl(stream.id, stream);
 
     const { sessionId } = await this.apiJson<{ sessionId: string }>(
@@ -108,6 +191,9 @@ export class NativeWebRtcEngine {
     await this.queue.enqueue(sessionId, attemptId, async () => {
       const pc = new RTCPeerConnection({ iceServers });
       this.pubPc = pc;
+      pc.oniceconnectionstatechange = () => {
+        this.callbacks.onConnectionState?.("pub", pc.iceConnectionState);
+      };
       const transceivers: Array<{ kind: "audio" | "video"; transceiver: RTCRtpTransceiver }> = [];
       for (const track of stream.getTracks()) {
         const kind = track.kind === "audio" ? "audio" : "video";
@@ -138,7 +224,26 @@ export class NativeWebRtcEngine {
     this.startStatsPolling();
   }
 
-  async syncSubscriptions(): Promise<void> {
+  private resetSubSession(): void {
+    if (this.subSessionId) {
+      const deadId = this.subSessionId;
+      this.queue.invalidate(deadId);
+      void this.apiJson(`/api/v1/rooms/${this.roomId}/media/sessions/${deadId}`, {
+        method: "DELETE",
+      }).catch(() => undefined);
+    }
+    this.subSessionId = null;
+    this.subAttemptId += 1;
+    this.subPc?.close();
+    this.subPc = null;
+    this.midMapping.clear();
+    this.remoteEntries.clear();
+    this.callbacks.onRemoteStreamsChanged([]);
+  }
+
+  async syncSubscriptions(preferredRid?: string, recoveryAttempt = 0): Promise<void> {
+    if (this.disposed) return;
+
     if (!this.subSessionId || !this.subPc) {
       const iceServers = await this.fetchIceServers();
       const { sessionId } = await this.apiJson<{ sessionId: string }>(
@@ -149,16 +254,24 @@ export class NativeWebRtcEngine {
       this.subAttemptId = this.queue.beginAttempt(sessionId);
       const pc = new RTCPeerConnection({ iceServers });
       this.subPc = pc;
+      pc.oniceconnectionstatechange = () => {
+        this.callbacks.onConnectionState?.("sub", pc.iceConnectionState);
+      };
       pc.ontrack = (ev) => {
         const stream = ev.streams[0] ?? new MediaStream([ev.track]);
         const kind = ev.track.kind === "audio" ? "audio" : "video";
+        const mid = ev.transceiver?.mid ?? null;
+        const mapping = mid ? this.midMapping.get(mid) : undefined;
         this.remoteEntries.set(ev.track.id, {
           trackId: ev.track.id,
+          mid,
+          publisherUserId: mapping?.publisherUserId ?? null,
+          trackName: mapping?.trackName ?? null,
           kind,
           streamUrl: stream.id,
           webStream: stream,
         });
-        this.callbacks.onRemoteStreamsChanged(Array.from(this.remoteEntries.values()));
+        this.emitRemoteEntries();
       };
     }
 
@@ -166,38 +279,74 @@ export class NativeWebRtcEngine {
     const attemptId = this.subAttemptId;
     const pc = this.subPc;
 
-    await this.queue.enqueue(sessionId, attemptId, async () => {
-      const res = await this.apiJson<{
-        authorizedTracks: Array<{ publisherSessionId: string; trackName: string }>;
-        sfu: SfuNegotiationResponse | null;
-      }>(`/api/v1/rooms/${this.roomId}/media/subscribe/tracks`, {
-        method: "POST",
-        body: JSON.stringify({ sessionId }),
-      });
+    try {
+      await this.queue.enqueue(sessionId, attemptId, async () => {
+        for (let pass = 0; pass < 3; pass += 1) {
+          const res = await this.apiJson<SubscribeSyncResponse>(
+            `/api/v1/rooms/${this.roomId}/media/subscribe/tracks`,
+            {
+              method: "POST",
+              body: JSON.stringify({
+                sessionId,
+                ...(preferredRid ? { preferredRid } : {}),
+              }),
+            },
+          );
 
-      const nextKeys = new Set(res.authorizedTracks.map((t) => `${t.publisherSessionId}:${t.trackName}`));
-      if (nextKeys.size === this.subscribedKeys.size && Array.from(nextKeys).every((k) => this.subscribedKeys.has(k))) {
+          this.midMapping.clear();
+          const activeMids = new Set<string>();
+          for (const mapped of res.subscribedTracks) {
+            this.midMapping.set(mapped.mid, mapped);
+            activeMids.add(mapped.mid);
+          }
+          for (const [trackId, entry] of this.remoteEntries) {
+            if (entry.mid && !activeMids.has(entry.mid)) {
+              this.remoteEntries.delete(trackId);
+            }
+          }
+          this.emitRemoteEntries();
+
+          if (!res.sfu) break;
+
+          if (res.sfu.requiresImmediateRenegotiation && res.sfu.sessionDescription) {
+            await pc.setRemoteDescription(res.sfu.sessionDescription);
+            const answer = await pc.createAnswer();
+            await pc.setLocalDescription(answer);
+            await this.apiJson(`/api/v1/rooms/${this.roomId}/media/sessions/${sessionId}/renegotiate`, {
+              method: "PUT",
+              body: JSON.stringify({ answerSdp: answer.sdp ?? "" }),
+            });
+          } else {
+            break;
+          }
+        }
+      });
+    } catch (err) {
+      const typed = err as { status?: number; code?: string };
+      if (
+        recoveryAttempt < 1 &&
+        (typed.status === 410 ||
+          typed.code === "SFU_SESSION_EXPIRED" ||
+          typed.code === "SFU_NEGOTIATION_DESYNC" ||
+          typed.code === "RENEGOTIATION_PENDING")
+      ) {
+        this.resetSubSession();
+        await this.syncSubscriptions(preferredRid, recoveryAttempt + 1);
         return;
       }
-      this.subscribedKeys = nextKeys;
-
-      if (res.sfu?.requiresImmediateRenegotiation && res.sfu.sessionDescription) {
-        await pc.setRemoteDescription(res.sfu.sessionDescription);
-        const answer = await pc.createAnswer();
-        await pc.setLocalDescription(answer);
-        await this.apiJson(`/api/v1/rooms/${this.roomId}/media/sessions/${sessionId}/renegotiate`, {
-          method: "PUT",
-          body: JSON.stringify({ answerSdp: answer.sdp ?? "" }),
-        });
-      }
-    });
+      throw err;
+    }
     this.startStatsPolling();
   }
 
   async stopPublishing(): Promise<void> {
     if (this.pubSessionId) {
-      this.queue.invalidate(this.pubSessionId);
+      const oldSessionId = this.pubSessionId;
+      this.queue.invalidate(oldSessionId);
       this.pubSessionId = null;
+      void this.apiJson(`/api/v1/rooms/${this.roomId}/media/sessions/${oldSessionId}`, {
+        method: "DELETE",
+      }).catch(() => undefined);
     }
     this.pubAttemptId += 1;
     this.pubPc?.close();
@@ -210,19 +359,12 @@ export class NativeWebRtcEngine {
   }
 
   async dispose(): Promise<void> {
+    this.disposed = true;
     if (this.statsTimer) {
       clearInterval(this.statsTimer);
       this.statsTimer = null;
     }
     await this.stopPublishing();
-    if (this.subSessionId) {
-      this.queue.invalidate(this.subSessionId);
-      this.subSessionId = null;
-    }
-    this.subPc?.close();
-    this.subPc = null;
-    this.remoteEntries.clear();
-    this.subscribedKeys.clear();
-    this.callbacks.onRemoteStreamsChanged([]);
+    this.resetSubSession();
   }
 }

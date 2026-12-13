@@ -27,5 +27,8 @@
 
 ## 3. Operational Guardrails & Emergency Controls
 1. **Default video caps:** `360p–540p` (`<= 550 kbps`) per stage publisher; no default recording; no screen share in v1.
-2. **Budget warning thresholds:** Track active viewer-minutes & estimated egress GB; warn operators at `50%` (`500 GB`) and `80%` (`800 GB`) of monthly budget.
-3. **Emergency circuit-breaker:** Set `CONFIG_KV` key `emergency:admission_disabled = "true"` (exposed in Admin & Wrangler CLI) to reject new room creations & new SFU sessions (`HTTP 503`) immediately.
+2. **Configurable Limits (`CONFIG_KV` `ops:guardrails:v1` & Admin Console):**
+   - `maxActiveRooms` (default `50`), `maxViewersPerRoom` (default `500`), `maxStageCapacity` (default `6`).
+   - `budgetWarningGb` (default `500 GB`) & `budgetHardCapGb` (default `950 GB`).
+   - Live Admin Console (`/api/v1/admin/overview`) reports real `activeRooms`, `activeStagePublishers`, `activeViewers`, and analytical `estimatedHourlyEgressGb` without fabricating telemetry.
+3. **Emergency circuit-breaker:** Set `CONFIG_KV` key `emergency:admission_disabled = "true"` (via Admin Console `PUT /api/v1/admin/guardrails` or Wrangler CLI) to reject new room creations & new SFU sessions (`HTTP 503`) immediately.

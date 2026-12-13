@@ -192,6 +192,8 @@ export interface IceServerConfig {
 
 export const CreateRoomBodySchema = z.object({
   title: z.string().trim().min(1).max(120),
+  category: z.enum(["chat", "music", "gaming", "talk", "creative", "other"]).default("chat"),
+  coverUrl: z.string().trim().max(300).optional(),
   stageCapacity: z.number().int().min(1).max(12).default(6),
   audienceSubscriptionPolicy: AudienceSubscriptionPolicySchema.default(
     "HOST_PLUS_ACTIVE_SPEAKER_VIDEO_ALL_STAGE_AUDIO",
@@ -298,4 +300,148 @@ export type WsServerEvent =
   | { type: "chat.message"; message: ChatMessage }
   | { type: "chat.deleted"; messageId: string; deletedBy: string }
   | { type: "chat.error"; code: string; message: string }
+  | { type: "user.blocked"; userId: string; reason?: string }
   | { type: "error"; code: string; message: string };
+
+export interface SubscribedTrackMapping {
+  publisherUserId: string;
+  publisherSessionId: string;
+  trackName: string;
+  mid: string;
+  kind: MediaKind;
+  preferredRid?: string;
+}
+
+export interface SubscribeDeltaSummary {
+  added: number;
+  removed: number;
+  updated: number;
+}
+
+export interface SubscribeSyncResponse {
+  authorizedTracks: Array<{
+    publisherUserId: string;
+    publisherSessionId: string;
+    trackName: string;
+    kind: MediaKind;
+    simulcast?: {
+      preferredRid: string;
+      priorityOrdering: "asciibetical";
+      ridNotAvailable: "asciibetical";
+    };
+  }>;
+  subscribedTracks: SubscribedTrackMapping[];
+  delta: SubscribeDeltaSummary;
+  sfu: SfuNegotiationResponse | null;
+}
+
+export const ClosePublishedTracksBodySchema = z.object({
+  sessionId: z.string().trim().min(1).max(128),
+  mids: z.array(z.string().trim().min(1).max(32)).min(1).max(64),
+});
+
+export type RoomCategory = "chat" | "music" | "gaming" | "talk" | "creative" | "other";
+export const RoomCategorySchema = z.enum(["chat", "music", "gaming", "talk", "creative", "other"]);
+
+export interface LiveRoomListing {
+  room_id: string;
+  host_user_id: string;
+  host_display_name: string;
+  host_username: string;
+  host_avatar_url: string | null;
+  title: string;
+  category: RoomCategory;
+  cover_url: string | null;
+  room_status: RoomStatus;
+  stage_capacity: number;
+  stage_count: number;
+  viewer_count: number;
+  audience_subscription_policy: AudienceSubscriptionPolicy;
+  created_at: number;
+}
+
+export interface PublicUserProfile {
+  user_id: string;
+  username: string;
+  display_name: string;
+  avatar_url: string | null;
+  bio: string;
+  account_status: "ACTIVE" | "SUSPENDED" | "BANNED";
+  system_role: "USER" | "ADMIN";
+  created_at: number;
+}
+
+export interface UserNotificationItem {
+  id: string;
+  user_id: string;
+  room_id: string | null;
+  kind: "STAGE_INVITATION" | "STAGE_APPROVED" | "MODERATION" | "SYSTEM";
+  title: string;
+  body: string;
+  payload_json: string;
+  read_at: number | null;
+  created_at: number;
+}
+
+export const RegisterBodySchema = z.object({
+  username: z
+    .string()
+    .trim()
+    .min(3)
+    .max(32)
+    .regex(/^[a-zA-Z0-9_.-]+$/, "Username may only contain letters, numbers, _, ., -"),
+  email: z.string().trim().email().max(120),
+  password: z.string().min(8).max(128),
+  displayName: z.string().trim().min(1).max(64),
+});
+
+export const LoginBodySchema = z.object({
+  identifier: z.string().trim().min(1).max(120),
+  password: z.string().min(1).max(128),
+});
+
+export const RefreshBodySchema = z.object({
+  refreshToken: z.string().min(16).max(512),
+});
+
+export const UpdateProfileBodySchema = z.object({
+  displayName: z.string().trim().min(1).max(64).optional(),
+  bio: z.string().trim().max(300).optional(),
+  avatarUrl: z.string().trim().max(300).nullable().optional(),
+});
+
+export const AssignRoleBodySchema = z.object({
+  targetUserId: z.string().trim().min(1).max(64),
+  role: z.enum(["CO_HOST", "MODERATOR", "VIEWER", "GUEST"]),
+});
+
+export const BlockUserBodySchema = z.object({
+  targetUserId: z.string().trim().min(1).max(64),
+  reason: z.string().trim().max(200).optional(),
+});
+
+export const CreateReportBodySchema = z.object({
+  roomId: z.string().trim().max(128).optional(),
+  targetUserId: z.string().trim().max(64).optional(),
+  reason: z.string().trim().min(2).max(120),
+  details: z.string().trim().max(1000).default(""),
+});
+
+export const UpdateUserStatusBodySchema = z.object({
+  accountStatus: z.enum(["ACTIVE", "SUSPENDED", "BANNED"]),
+  reason: z.string().trim().max(300).optional(),
+});
+
+export const ReviewReportBodySchema = z.object({
+  status: z.enum(["RESOLVED", "DISMISSED"]),
+  resolutionNote: z.string().trim().max(500).default(""),
+});
+
+export const UpdateGuardrailsBodySchema = z.object({
+  admissionDisabled: z.boolean().optional(),
+  maxActiveRooms: z.number().int().min(1).max(1000).optional(),
+  maxViewersPerRoom: z.number().int().min(1).max(10000).optional(),
+  maxStageCapacity: z.number().int().min(1).max(12).optional(),
+  budgetWarningGb: z.number().min(10).max(100000).optional(),
+  budgetHardCapGb: z.number().min(10).max(100000).optional(),
+});

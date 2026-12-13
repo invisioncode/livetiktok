@@ -1,14 +1,28 @@
-import { SELF } from "cloudflare:test";
+import { env, SELF } from "cloudflare:test";
 import { vi } from "vitest";
+import schemaSql from "../migrations/0001_initial.sql?raw";
+
+export async function applyTestMigrations(db: D1Database = env.DB): Promise<void> {
+  const cleaned = schemaSql
+    .split("\n")
+    .filter((line) => !line.trim().startsWith("--"))
+    .join("\n");
+  const statements = cleaned
+    .split(";")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  await db.batch(statements.map((stmt) => db.prepare(stmt)));
+}
 
 export async function getDevToken(
   userId: string,
   displayName = userId,
+  systemRole: "USER" | "ADMIN" = "USER",
 ): Promise<string> {
   const res = await SELF.fetch("http://localhost/api/v1/dev/token", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ userId, displayName }),
+    body: JSON.stringify({ userId, displayName, systemRole }),
   });
   const data = (await res.json()) as { accessToken: string };
   return data.accessToken;

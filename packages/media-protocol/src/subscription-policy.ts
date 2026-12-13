@@ -83,3 +83,60 @@ export function resolveAuthorizedTracks(
     };
   });
 }
+
+export interface ExistingRemoteSubscription {
+  publisherSessionId: string;
+  trackName: string;
+  mid: string;
+  kind: "audio" | "video";
+  preferredRid?: string | null;
+}
+
+export interface SubscriptionDelta {
+  toAdd: AuthorizedRemoteTrack[];
+  toRemove: ExistingRemoteSubscription[];
+  toUpdate: Array<{ mid: string; preferredRid: string }>;
+}
+
+export function trackLocatorKey(publisherSessionId: string, trackName: string): string {
+  return `${publisherSessionId}:${trackName}`;
+}
+
+export function computeSubscriptionDelta(
+  desired: AuthorizedRemoteTrack[],
+  existing: ExistingRemoteSubscription[],
+): SubscriptionDelta {
+  const desiredMap = new Map<string, AuthorizedRemoteTrack>();
+  for (const track of desired) {
+    desiredMap.set(trackLocatorKey(track.publisherSessionId, track.trackName), track);
+  }
+
+  const existingMap = new Map<string, ExistingRemoteSubscription>();
+  for (const sub of existing) {
+    existingMap.set(trackLocatorKey(sub.publisherSessionId, sub.trackName), sub);
+  }
+
+  const toAdd: AuthorizedRemoteTrack[] = [];
+  const toUpdate: Array<{ mid: string; preferredRid: string }> = [];
+  const toRemove: ExistingRemoteSubscription[] = [];
+
+  for (const [key, track] of desiredMap) {
+    const current = existingMap.get(key);
+    if (!current) {
+      toAdd.push(track);
+      continue;
+    }
+    const desiredRid = track.simulcast?.preferredRid;
+    if (desiredRid && current.preferredRid !== desiredRid) {
+      toUpdate.push({ mid: current.mid, preferredRid: desiredRid });
+    }
+  }
+
+  for (const [key, sub] of existingMap) {
+    if (!desiredMap.has(key)) {
+      toRemove.push(sub);
+    }
+  }
+
+  return { toAdd, toRemove, toUpdate };
+}

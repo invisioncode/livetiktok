@@ -1,22 +1,25 @@
 import type { ExpoConfig } from "expo/config";
 
 const config: ExpoConfig = {
-  name: "TikTokLiveFeasibility",
-  slug: "tiktok-live-feasibility",
-  version: "0.1.0",
-  scheme: "tiktoklive",
+  name: "LiveTikTok",
+  slug: "livetiktok",
+  version: "0.2.0",
+  scheme: "livetiktok",
   orientation: "portrait",
   userInterfaceStyle: "dark",
   ios: {
     supportsTablet: false,
-    bundleIdentifier: "com.tiktoklive.feasibility",
+    bundleIdentifier: "com.livetiktok.app",
     infoPlist: {
-      NSCameraUsageDescription: "Camera access is required when broadcasting on stage.",
-      NSMicrophoneUsageDescription: "Microphone access is required when broadcasting on stage.",
+      NSCameraUsageDescription:
+        "Camera access is required when you go live as a host or join a livestream stage as a guest.",
+      NSMicrophoneUsageDescription:
+        "Microphone access is required when broadcasting on stage in a livestream room.",
+      UIBackgroundModes: ["audio"],
     },
   },
   android: {
-    package: "com.tiktoklive.feasibility",
+    package: "com.livetiktok.app",
     permissions: [
       "android.permission.CAMERA",
       "android.permission.RECORD_AUDIO",
@@ -32,8 +35,10 @@ const config: ExpoConfig = {
     [
       "@config-plugins/react-native-webrtc",
       {
-        cameraPermission: "Allow $(PRODUCT_NAME) to access your camera when on stage.",
-        microphonePermission: "Allow $(PRODUCT_NAME) to access your microphone when on stage.",
+        cameraPermission:
+          "Allow $(PRODUCT_NAME) to access your camera when hosting or joining a stage.",
+        microphonePermission:
+          "Allow $(PRODUCT_NAME) to access your microphone when hosting or joining a stage.",
       },
     ],
   ],
