@@ -1,14 +1,17 @@
-# LiveTikTok — Codemagic CI/CD Configuration
+# LiveTikTok — Codemagic CI/CD Configuration (No Signing Required Upfront)
 # Architecture: npm workspaces monorepo + Expo SDK 58 (apps/mobile) + React Native 0.88.2 + react-native-webrtc@155.0.2
 #
-# Important Pricing & Instance Notes (verified from docs.codemagic.io):
-# - `mac_mini_m2` provides 500 free build minutes/month on Codemagic personal Free accounts.
-# - `linux_x2` requires billing enabled ($0.045/min) or a Team plan. If using the Free personal tier
-#   without billing enabled, you can switch Android workflows' `instance_type` to `mac_mini_m2`.
+# Ready-to-run design:
+# - No `android_signing`, `ios_signing`, `integrations`, or required `groups` block workflow startup,
+#   so you can trigger builds immediately on https://codemagic.io and configure signing later in UI.
+# - Android Preview/Production will build with debug signing now, and automatically switch to release
+#   keystore signing once you attach keystore env vars (CM_KEYSTORE_PATH/PASSWORD/ALIAS/KEY_PASSWORD) in Codemagic UI.
+# - iOS workflows check if Codemagic provisioning profiles/App Store Connect keys exist:
+#     * If configured in Codemagic UI later -> exports signed `.ipa`
+#     * If not configured yet -> compiles unsigned iOS `.xcarchive` (`CODE_SIGNING_ALLOWED=NO`)
 #
-# Required Environment Group (`livetiktok_mobile_env`):
-# - EXPO_PUBLIC_API_BASE_URL (e.g. https://api-staging.your-domain.workers.dev or https://api.your-domain.com)
-#   Optional override: EXPO_PUBLIC_APP_ENV (`development` | `staging` | `production`), defaulted per workflow below.
+# Optional Environment Variables in Codemagic UI (no group required):
+# - EXPO_PUBLIC_API_BASE_URL (e.g. https://api-staging.your-domain.workers.dev)
 # Never put backend secrets (SFU_APP_SECRET, TURN_KEY_API_TOKEN, JWT_SECRET, ROOM_TOKEN_SECRET) here.
 
 workflows:
@@ -22,8 +25,6 @@ workflows:
       java: 17
       vars:
         EXPO_PUBLIC_APP_ENV: "development"
-      groups:
-        - livetiktok_mobile_env
     triggering:
       events:
         - pull_request
@@ -60,23 +61,24 @@ workflows:
       - apps/mobile/android/app/src/main/AndroidManifest.xml
 
   android-preview:
-    name: Workflow A — Android Preview APK (Direct Install)
+    name: Workflow A — Android Preview APK
     max_build_duration: 60
     instance_type: linux_x2
     environment:
       ubuntu: 24.04
       node: 24.14.1
       java: 17
-      android_signing:
-        - livetiktok_android_keystore
       vars:
         EXPO_PUBLIC_APP_ENV: "staging"
-      groups:
-        - livetiktok_mobile_env
+      # Later, add `android_signing` in Codemagic UI or uncomment below:
+      # android_signing:
+      #   - livetiktok_android_keystore
     scripts:
-      - name: Validate staging API URL & install monorepo dependencies
+      - name: Check optional staging API URL & install monorepo dependencies
         script: |
-          node -e "const u=process.env.EXPO_PUBLIC_API_BASE_URL||''; if(!/^https:\/\/(?!localhost\b|127\.0\.0\.1\b)/.test(u)||u.includes('.example')){console.error('Invalid EXPO_PUBLIC_API_BASE_URL for staging/preview:',u);process.exit(1);}"
+          if [ -z "$EXPO_PUBLIC_API_BASE_URL" ]; then
+            echo "[WARN] EXPO_PUBLIC_API_BASE_URL is not set; set it in Codemagic UI before distributing preview builds."
+          fi
           node -v
           java -version
           npm ci
@@ -91,11 +93,11 @@ workflows:
       - name: Expo Prebuild (Android)
         script: |
           CI=1 npx --workspace=@tiktok-live/mobile expo prebuild --platform android --clean --no-install
-      - name: Verify Android WebRTC permissions & configure signing
+      - name: Verify Android WebRTC permissions & apply keystore if configured
         script: |
           node scripts/configure-android-signing.mjs
           echo "sdk.dir=$ANDROID_SDK_ROOT" > "$CM_BUILD_DIR/apps/mobile/android/local.properties"
-      - name: Build standalone Android Release APK (assembleRelease)
+      - name: Build Android Release APK (assembleRelease)
         script: |
           cd "$CM_BUILD_DIR/apps/mobile/android"
           ./gradlew assembleRelease
@@ -104,23 +106,24 @@ workflows:
       - apps/mobile/android/app/src/main/AndroidManifest.xml
 
   android-production:
-    name: Workflow B — Android Production AAB (Google Play)
+    name: Workflow B — Android Production AAB
     max_build_duration: 60
     instance_type: linux_x2
     environment:
       ubuntu: 24.04
       node: 24.14.1
       java: 17
-      android_signing:
-        - livetiktok_android_keystore
       vars:
         EXPO_PUBLIC_APP_ENV: "production"
-      groups:
-        - livetiktok_mobile_env
+      # Later, add `android_signing` in Codemagic UI or uncomment below before Play Store upload:
+      # android_signing:
+      #   - livetiktok_android_keystore
     scripts:
-      - name: Validate production API URL & install monorepo dependencies
+      - name: Check optional production API URL & install monorepo dependencies
         script: |
-          node -e "const u=process.env.EXPO_PUBLIC_API_BASE_URL||''; if(!/^https:\/\/(?!localhost\b|127\.0\.0\.1\b)/.test(u)||u.includes('.example')||u.includes('staging')){console.error('Invalid EXPO_PUBLIC_API_BASE_URL for production:',u);process.exit(1);}"
+          if [ -z "$EXPO_PUBLIC_API_BASE_URL" ]; then
+            echo "[WARN] EXPO_PUBLIC_API_BASE_URL is not set; set it in Codemagic UI for production API connection."
+          fi
           node -v
           java -version
           npm ci
@@ -135,42 +138,34 @@ workflows:
       - name: Expo Prebuild (Android)
         script: |
           CI=1 npx --workspace=@tiktok-live/mobile expo prebuild --platform android --clean --no-install
-      - name: Verify Android WebRTC permissions & enforce release keystore
+      - name: Verify Android WebRTC permissions & apply keystore if configured
         script: |
-          node scripts/configure-android-signing.mjs --require-keystore
+          # Uses release keystore automatically if CM_KEYSTORE_* vars are configured; otherwise debug-signed AAB for verification.
+          node scripts/configure-android-signing.mjs
           echo "sdk.dir=$ANDROID_SDK_ROOT" > "$CM_BUILD_DIR/apps/mobile/android/local.properties"
-      - name: Build signed Android App Bundle (bundleRelease)
+      - name: Build Android App Bundle (bundleRelease)
         script: |
           cd "$CM_BUILD_DIR/apps/mobile/android"
           ./gradlew bundleRelease
     artifacts:
       - apps/mobile/android/app/build/outputs/bundle/release/*.aab
       - apps/mobile/android/app/build/outputs/mapping/release/mapping.txt
-    # Publishing stays disabled by default until explicitly authorized:
-    # publishing:
-    #   google_play:
-    #     credentials: $GCLOUD_SERVICE_ACCOUNT_CREDENTIALS
-    #     track: internal
-    #     submit_as_draft: true
 
   ios-development:
-    name: iOS Development IPA (Expo Dev Client)
+    name: iOS Development Build
     max_build_duration: 90
     instance_type: mac_mini_m2
-    integrations:
-      app_store_connect: livetiktok_app_store_connect
     environment:
       node: 24.14.1
       xcode: latest
       cocoapods: default
-      ios_signing:
-        distribution_type: development
-        bundle_identifier: com.livetiktok.app
       vars:
         BUNDLE_ID: "com.livetiktok.app"
         EXPO_PUBLIC_APP_ENV: "development"
-      groups:
-        - livetiktok_mobile_env
+      # Configure iOS signing in Codemagic UI later if you want a signed Dev Client IPA:
+      # ios_signing:
+      #   distribution_type: development
+      #   bundle_identifier: com.livetiktok.app
     scripts:
       - name: Install monorepo dependencies from root
         script: |
@@ -185,7 +180,7 @@ workflows:
       - name: Expo Prebuild (iOS)
         script: |
           CI=1 npx --workspace=@tiktok-live/mobile expo prebuild --platform ios --clean --no-install
-      - name: Verify iOS permissions & WebRTC CocoaPods dependency
+      - name: Verify iOS permissions & install CocoaPods (JitsiWebRTC)
         script: |
           PLIST_PATH=$(find apps/mobile/ios -maxdepth 2 -name "Info.plist" ! -path "*Tests*" | head -n 1)
           echo "Inspecting Info.plist at $PLIST_PATH"
@@ -195,48 +190,60 @@ workflows:
           cd "$CM_BUILD_DIR/apps/mobile/ios"
           pod install --repo-update
           grep -q "JitsiWebRTC" Podfile.lock
-      - name: Set up iOS Development keychain & provisioning profiles
-        script: |
-          keychain initialize
-          app-store-connect fetch-signing-files "$BUNDLE_ID" --type IOS_APP_DEVELOPMENT --create
-          keychain add-certificates
-          xcode-project use-profiles --project "$CM_BUILD_DIR/apps/mobile/ios/"*.xcodeproj
-      - name: Build iOS Development IPA
+      - name: Build iOS Development (signed IPA if configured, else unsigned xcarchive)
         script: |
           WORKSPACE_PATH=$(find "$CM_BUILD_DIR/apps/mobile/ios" -maxdepth 1 -name "*.xcworkspace" | head -n 1)
           SCHEME_NAME=$(basename "$WORKSPACE_PATH" .xcworkspace)
-          xcode-project build-ipa \
-            --workspace "$WORKSPACE_PATH" \
-            --scheme "$SCHEME_NAME" \
-            --config Debug \
-            --ipa-directory "$CM_BUILD_DIR/build/ios/ipa" \
-            --archive-directory "$CM_BUILD_DIR/build/ios/xcarchive"
+          mkdir -p "$CM_BUILD_DIR/build/ios/xcarchive" "$CM_BUILD_DIR/build/ios/ipa"
+          if ls "$HOME/Library/MobileDevice/Provisioning Profiles"/*.mobileprovision >/dev/null 2>&1; then
+            echo "[INFO] Provisioning profiles detected — building signed Development IPA..."
+            xcode-project use-profiles --project "$CM_BUILD_DIR/apps/mobile/ios/"*.xcodeproj
+            xcode-project build-ipa \
+              --workspace "$WORKSPACE_PATH" \
+              --scheme "$SCHEME_NAME" \
+              --config Debug \
+              --ipa-directory "$CM_BUILD_DIR/build/ios/ipa" \
+              --archive-directory "$CM_BUILD_DIR/build/ios/xcarchive"
+          else
+            echo "[INFO] No iOS provisioning profile configured yet — building unsigned iOS xcarchive (CODE_SIGNING_ALLOWED=NO)."
+            xcodebuild \
+              -workspace "$WORKSPACE_PATH" \
+              -scheme "$SCHEME_NAME" \
+              -configuration Debug \
+              -sdk iphoneos \
+              -destination "generic/platform=iOS" \
+              -archivePath "$CM_BUILD_DIR/build/ios/xcarchive/${SCHEME_NAME}.xcarchive" \
+              archive \
+              CODE_SIGN_IDENTITY="" \
+              CODE_SIGNING_REQUIRED=NO \
+              CODE_SIGNING_ALLOWED=NO
+          fi
     artifacts:
       - build/ios/ipa/*.ipa
+      - build/ios/xcarchive/**
       - $HOME/Library/Developer/Xcode/DerivedData/**/Build/**/*.dSYM
 
   ios-preview:
-    name: Workflow C — iOS Preview IPA (Internal Ad-Hoc Distribution)
+    name: Workflow C — iOS Preview Build
     max_build_duration: 90
     instance_type: mac_mini_m2
-    integrations:
-      app_store_connect: livetiktok_app_store_connect
     environment:
       node: 24.14.1
       xcode: latest
       cocoapods: default
-      ios_signing:
-        distribution_type: ad_hoc
-        bundle_identifier: com.livetiktok.app
       vars:
         BUNDLE_ID: "com.livetiktok.app"
         EXPO_PUBLIC_APP_ENV: "staging"
-      groups:
-        - livetiktok_mobile_env
+      # Configure iOS Ad-Hoc signing in Codemagic UI later if you want a signed IPA:
+      # ios_signing:
+      #   distribution_type: ad_hoc
+      #   bundle_identifier: com.livetiktok.app
     scripts:
-      - name: Validate staging API URL & install monorepo dependencies
+      - name: Check optional staging API URL & install monorepo dependencies
         script: |
-          node -e "const u=process.env.EXPO_PUBLIC_API_BASE_URL||''; if(!/^https:\/\/(?!localhost\b|127\.0\.0\.1\b)/.test(u)||u.includes('.example')){console.error('Invalid EXPO_PUBLIC_API_BASE_URL for staging/preview:',u);process.exit(1);}"
+          if [ -z "$EXPO_PUBLIC_API_BASE_URL" ]; then
+            echo "[WARN] EXPO_PUBLIC_API_BASE_URL is not set; set it in Codemagic UI before distributing preview builds."
+          fi
           node -v
           xcodebuild -version
           npm ci
@@ -258,49 +265,62 @@ workflows:
           cd "$CM_BUILD_DIR/apps/mobile/ios"
           pod install --repo-update
           grep -q "JitsiWebRTC" Podfile.lock
-      - name: Set up iOS Ad-Hoc keychain & provisioning profiles
-        script: |
-          keychain initialize
-          app-store-connect fetch-signing-files "$BUNDLE_ID" --type IOS_APP_ADHOC --create
-          keychain add-certificates
-          xcode-project use-profiles --project "$CM_BUILD_DIR/apps/mobile/ios/"*.xcodeproj
-      - name: Build iOS Preview IPA (Release)
+      - name: Build iOS Preview Release (signed IPA if configured, else unsigned xcarchive)
         script: |
           WORKSPACE_PATH=$(find "$CM_BUILD_DIR/apps/mobile/ios" -maxdepth 1 -name "*.xcworkspace" | head -n 1)
           SCHEME_NAME=$(basename "$WORKSPACE_PATH" .xcworkspace)
-          xcode-project build-ipa \
-            --workspace "$WORKSPACE_PATH" \
-            --scheme "$SCHEME_NAME" \
-            --config Release \
-            --ipa-directory "$CM_BUILD_DIR/build/ios/ipa" \
-            --archive-directory "$CM_BUILD_DIR/build/ios/xcarchive"
+          mkdir -p "$CM_BUILD_DIR/build/ios/xcarchive" "$CM_BUILD_DIR/build/ios/ipa"
+          if ls "$HOME/Library/MobileDevice/Provisioning Profiles"/*.mobileprovision >/dev/null 2>&1; then
+            echo "[INFO] Provisioning profiles detected — building signed Release IPA..."
+            xcode-project use-profiles --project "$CM_BUILD_DIR/apps/mobile/ios/"*.xcodeproj
+            xcode-project build-ipa \
+              --workspace "$WORKSPACE_PATH" \
+              --scheme "$SCHEME_NAME" \
+              --config Release \
+              --ipa-directory "$CM_BUILD_DIR/build/ios/ipa" \
+              --archive-directory "$CM_BUILD_DIR/build/ios/xcarchive"
+          else
+            echo "[INFO] No iOS provisioning profile configured yet — building unsigned Release iOS xcarchive (CODE_SIGNING_ALLOWED=NO)."
+            xcodebuild \
+              -workspace "$WORKSPACE_PATH" \
+              -scheme "$SCHEME_NAME" \
+              -configuration Release \
+              -sdk iphoneos \
+              -destination "generic/platform=iOS" \
+              -archivePath "$CM_BUILD_DIR/build/ios/xcarchive/${SCHEME_NAME}.xcarchive" \
+              archive \
+              CODE_SIGN_IDENTITY="" \
+              CODE_SIGNING_REQUIRED=NO \
+              CODE_SIGNING_ALLOWED=NO
+          fi
     artifacts:
       - build/ios/ipa/*.ipa
+      - build/ios/xcarchive/**
       - $HOME/Library/Developer/Xcode/DerivedData/**/Build/**/*.dSYM
 
   ios-production:
-    name: Workflow D — iOS Production IPA (App Store / TestFlight)
+    name: Workflow D — iOS Production Build
     max_build_duration: 90
     instance_type: mac_mini_m2
-    integrations:
-      app_store_connect: livetiktok_app_store_connect
     environment:
       node: 24.14.1
       xcode: latest
       cocoapods: default
-      ios_signing:
-        distribution_type: app_store
-        bundle_identifier: com.livetiktok.app
       vars:
         BUNDLE_ID: "com.livetiktok.app"
         EXPO_PUBLIC_APP_ENV: "production"
-        # Optional: set APP_STORE_APP_ID in livetiktok_mobile_env to auto-increment build number from TestFlight
-      groups:
-        - livetiktok_mobile_env
+      # Configure App Store signing & integration in Codemagic UI later when ready to release:
+      # integrations:
+      #   app_store_connect: livetiktok_app_store_connect
+      # ios_signing:
+      #   distribution_type: app_store
+      #   bundle_identifier: com.livetiktok.app
     scripts:
-      - name: Validate production API URL & install monorepo dependencies
+      - name: Check optional production API URL & install monorepo dependencies
         script: |
-          node -e "const u=process.env.EXPO_PUBLIC_API_BASE_URL||''; if(!/^https:\/\/(?!localhost\b|127\.0\.0\.1\b)/.test(u)||u.includes('.example')||u.includes('staging')){console.error('Invalid EXPO_PUBLIC_API_BASE_URL for production:',u);process.exit(1);}"
+          if [ -z "$EXPO_PUBLIC_API_BASE_URL" ]; then
+            echo "[WARN] EXPO_PUBLIC_API_BASE_URL is not set; set it in Codemagic UI for production builds."
+          fi
           node -v
           xcodebuild -version
           npm ci
@@ -322,38 +342,35 @@ workflows:
           cd "$CM_BUILD_DIR/apps/mobile/ios"
           pod install --repo-update
           grep -q "JitsiWebRTC" Podfile.lock
-      - name: Increment iOS build number if APP_STORE_APP_ID is configured
-        script: |
-          if [ -n "$APP_STORE_APP_ID" ]; then
-            cd "$CM_BUILD_DIR/apps/mobile/ios"
-            LATEST=$(app-store-connect get-latest-testflight-build-number "$APP_STORE_APP_ID" || echo "0")
-            agvtool new-version -all $((LATEST + 1))
-          else
-            echo "APP_STORE_APP_ID not set; keeping CFBundleVersion from Expo Prebuild."
-          fi
-      - name: Set up iOS App Store keychain & provisioning profiles
-        script: |
-          keychain initialize
-          app-store-connect fetch-signing-files "$BUNDLE_ID" --type IOS_APP_STORE --create
-          keychain add-certificates
-          xcode-project use-profiles --project "$CM_BUILD_DIR/apps/mobile/ios/"*.xcodeproj
-      - name: Build iOS Production Archive & IPA
+      - name: Build iOS Production Release (signed IPA if configured, else unsigned xcarchive)
         script: |
           WORKSPACE_PATH=$(find "$CM_BUILD_DIR/apps/mobile/ios" -maxdepth 1 -name "*.xcworkspace" | head -n 1)
           SCHEME_NAME=$(basename "$WORKSPACE_PATH" .xcworkspace)
-          xcode-project build-ipa \
-            --workspace "$WORKSPACE_PATH" \
-            --scheme "$SCHEME_NAME" \
-            --config Release \
-            --ipa-directory "$CM_BUILD_DIR/build/ios/ipa" \
-            --archive-directory "$CM_BUILD_DIR/build/ios/xcarchive"
+          mkdir -p "$CM_BUILD_DIR/build/ios/xcarchive" "$CM_BUILD_DIR/build/ios/ipa"
+          if ls "$HOME/Library/MobileDevice/Provisioning Profiles"/*.mobileprovision >/dev/null 2>&1; then
+            echo "[INFO] Provisioning profiles detected — building signed App Store IPA..."
+            xcode-project use-profiles --project "$CM_BUILD_DIR/apps/mobile/ios/"*.xcodeproj
+            xcode-project build-ipa \
+              --workspace "$WORKSPACE_PATH" \
+              --scheme "$SCHEME_NAME" \
+              --config Release \
+              --ipa-directory "$CM_BUILD_DIR/build/ios/ipa" \
+              --archive-directory "$CM_BUILD_DIR/build/ios/xcarchive"
+          else
+            echo "[INFO] No iOS provisioning profile configured yet — building unsigned Production iOS xcarchive (CODE_SIGNING_ALLOWED=NO)."
+            xcodebuild \
+              -workspace "$WORKSPACE_PATH" \
+              -scheme "$SCHEME_NAME" \
+              -configuration Release \
+              -sdk iphoneos \
+              -destination "generic/platform=iOS" \
+              -archivePath "$CM_BUILD_DIR/build/ios/xcarchive/${SCHEME_NAME}.xcarchive" \
+              archive \
+              CODE_SIGN_IDENTITY="" \
+              CODE_SIGNING_REQUIRED=NO \
+              CODE_SIGNING_ALLOWED=NO
+          fi
     artifacts:
       - build/ios/ipa/*.ipa
-      - build/ios/xcarchive/*.xcarchive
+      - build/ios/xcarchive/**
       - $HOME/Library/Developer/Xcode/DerivedData/**/Build/**/*.dSYM
-    # TestFlight / App Store Connect publishing template (enable only when ready to submit):
-    # publishing:
-    #   app_store_connect:
-    #     auth: integration
-    #     submit_to_testflight: true
-    #     submit_to_app_store: false
