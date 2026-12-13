@@ -1,0 +1,345 @@
+# LiveTikTok — Codemagic CI/CD Configuration
+# Architecture: npm workspaces monorepo + Expo SDK 58 (apps/mobile) + React Native 0.88.2 + react-native-webrtc@155.0.2
+#
+# Important Pricing & Instance Notes (verified from docs.codemagic.io):
+# - `mac_mini_m2` provides 500 free build minutes/month on Codemagic personal Free accounts.
+# - `linux_x2` requires billing enabled ($0.045/min) or a Team plan. If using the Free personal tier
+#   without billing enabled, you can switch Android workflows' `instance_type` to `mac_mini_m2`.
+#
+# Required Environment Group (`livetiktok_mobile_env`):
+# - EXPO_PUBLIC_API_BASE_URL (e.g. https://api-staging.your-domain.workers.dev)
+# Never put backend secrets (SFU_APP_SECRET, TURN_KEY_API_TOKEN, JWT_SECRET, ROOM_TOKEN_SECRET) here.
+
+workflows:
+  android-development:
+    name: Android Development APK (Expo Dev Client)
+    max_build_duration: 60
+    instance_type: linux_x2
+    environment:
+      ubuntu: 24.04
+      node: 24.14.1
+      java: 17
+      groups:
+        - livetiktok_mobile_env
+    triggering:
+      events:
+        - pull_request
+      branch_patterns:
+        - pattern: main
+          include: true
+    scripts:
+      - name: Verify Node & workspace setup + install dependencies
+        script: |
+          node -v
+          java -version
+          npm ci
+      - name: Run TypeScript typecheck (shared packages & mobile)
+        script: |
+          npm --workspace=@tiktok-live/shared-types run typecheck
+          npm --workspace=@tiktok-live/media-protocol run typecheck
+          npm --workspace=@tiktok-live/mobile run typecheck
+      - name: Verify Expo config & react-native-webrtc plugin
+        script: |
+          npx --workspace=@tiktok-live/mobile expo config --type prebuild
+      - name: Expo Prebuild (Android)
+        script: |
+          CI=1 npx --workspace=@tiktok-live/mobile expo prebuild --platform android --clean --no-install
+      - name: Verify Android permissions & configure SDK location
+        script: |
+          node scripts/configure-android-signing.mjs
+          echo "sdk.dir=$ANDROID_SDK_ROOT" > "$CM_BUILD_DIR/apps/mobile/android/local.properties"
+      - name: Build Android Development APK (assembleDebug)
+        script: |
+          cd "$CM_BUILD_DIR/apps/mobile/android"
+          ./gradlew assembleDebug
+    artifacts:
+      - apps/mobile/android/app/build/outputs/apk/debug/*.apk
+      - apps/mobile/android/app/src/main/AndroidManifest.xml
+
+  android-preview:
+    name: Workflow A — Android Preview APK (Direct Install)
+    max_build_duration: 60
+    instance_type: linux_x2
+    environment:
+      ubuntu: 24.04
+      node: 24.14.1
+      java: 17
+      android_signing:
+        - livetiktok_android_keystore
+      groups:
+        - livetiktok_mobile_env
+    scripts:
+      - name: Install monorepo dependencies from root
+        script: |
+          node -v
+          java -version
+          npm ci
+      - name: Run TypeScript typecheck (shared packages & mobile)
+        script: |
+          npm --workspace=@tiktok-live/shared-types run typecheck
+          npm --workspace=@tiktok-live/media-protocol run typecheck
+          npm --workspace=@tiktok-live/mobile run typecheck
+      - name: Verify Expo config & WebRTC config plugin
+        script: |
+          npx --workspace=@tiktok-live/mobile expo config --type prebuild
+      - name: Expo Prebuild (Android)
+        script: |
+          CI=1 npx --workspace=@tiktok-live/mobile expo prebuild --platform android --clean --no-install
+      - name: Verify Android WebRTC permissions & configure signing
+        script: |
+          node scripts/configure-android-signing.mjs
+          echo "sdk.dir=$ANDROID_SDK_ROOT" > "$CM_BUILD_DIR/apps/mobile/android/local.properties"
+      - name: Build standalone Android Release APK (assembleRelease)
+        script: |
+          cd "$CM_BUILD_DIR/apps/mobile/android"
+          ./gradlew assembleRelease
+    artifacts:
+      - apps/mobile/android/app/build/outputs/apk/release/*.apk
+      - apps/mobile/android/app/src/main/AndroidManifest.xml
+
+  android-production:
+    name: Workflow B — Android Production AAB (Google Play)
+    max_build_duration: 60
+    instance_type: linux_x2
+    environment:
+      ubuntu: 24.04
+      node: 24.14.1
+      java: 17
+      android_signing:
+        - livetiktok_android_keystore
+      groups:
+        - livetiktok_mobile_env
+    scripts:
+      - name: Install monorepo dependencies from root
+        script: |
+          node -v
+          java -version
+          npm ci
+      - name: Run TypeScript typecheck (shared packages & mobile)
+        script: |
+          npm --workspace=@tiktok-live/shared-types run typecheck
+          npm --workspace=@tiktok-live/media-protocol run typecheck
+          npm --workspace=@tiktok-live/mobile run typecheck
+      - name: Verify Expo config & WebRTC config plugin
+        script: |
+          npx --workspace=@tiktok-live/mobile expo config --type prebuild
+      - name: Expo Prebuild (Android)
+        script: |
+          CI=1 npx --workspace=@tiktok-live/mobile expo prebuild --platform android --clean --no-install
+      - name: Verify Android WebRTC permissions & enforce release keystore
+        script: |
+          node scripts/configure-android-signing.mjs --require-keystore
+          echo "sdk.dir=$ANDROID_SDK_ROOT" > "$CM_BUILD_DIR/apps/mobile/android/local.properties"
+      - name: Build signed Android App Bundle (bundleRelease)
+        script: |
+          cd "$CM_BUILD_DIR/apps/mobile/android"
+          ./gradlew bundleRelease
+    artifacts:
+      - apps/mobile/android/app/build/outputs/bundle/release/*.aab
+      - apps/mobile/android/app/build/outputs/mapping/release/mapping.txt
+    # Publishing stays disabled by default until explicitly authorized:
+    # publishing:
+    #   google_play:
+    #     credentials: $GCLOUD_SERVICE_ACCOUNT_CREDENTIALS
+    #     track: internal
+    #     submit_as_draft: true
+
+  ios-development:
+    name: iOS Development IPA (Expo Dev Client)
+    max_build_duration: 90
+    instance_type: mac_mini_m2
+    integrations:
+      app_store_connect: livetiktok_app_store_connect
+    environment:
+      node: 24.14.1
+      xcode: latest
+      cocoapods: default
+      ios_signing:
+        distribution_type: development
+        bundle_identifier: com.livetiktok.app
+      vars:
+        BUNDLE_ID: "com.livetiktok.app"
+      groups:
+        - livetiktok_mobile_env
+    scripts:
+      - name: Install monorepo dependencies from root
+        script: |
+          node -v
+          xcodebuild -version
+          npm ci
+      - name: Run TypeScript typecheck (shared packages & mobile)
+        script: |
+          npm --workspace=@tiktok-live/shared-types run typecheck
+          npm --workspace=@tiktok-live/media-protocol run typecheck
+          npm --workspace=@tiktok-live/mobile run typecheck
+      - name: Expo Prebuild (iOS)
+        script: |
+          CI=1 npx --workspace=@tiktok-live/mobile expo prebuild --platform ios --clean --no-install
+      - name: Verify iOS permissions & WebRTC CocoaPods dependency
+        script: |
+          PLIST_PATH=$(find apps/mobile/ios -maxdepth 2 -name "Info.plist" ! -path "*Tests*" | head -n 1)
+          echo "Inspecting Info.plist at $PLIST_PATH"
+          grep -q "NSCameraUsageDescription" "$PLIST_PATH"
+          grep -q "NSMicrophoneUsageDescription" "$PLIST_PATH"
+          grep -q "UIBackgroundModes" "$PLIST_PATH"
+          cd "$CM_BUILD_DIR/apps/mobile/ios"
+          pod install --repo-update
+          grep -q "JitsiWebRTC" Podfile.lock
+      - name: Set up iOS Development keychain & provisioning profiles
+        script: |
+          keychain initialize
+          app-store-connect fetch-signing-files "$BUNDLE_ID" --type IOS_APP_DEVELOPMENT --create
+          keychain add-certificates
+          xcode-project use-profiles --project "$CM_BUILD_DIR/apps/mobile/ios/"*.xcodeproj
+      - name: Build iOS Development IPA
+        script: |
+          WORKSPACE_PATH=$(find "$CM_BUILD_DIR/apps/mobile/ios" -maxdepth 1 -name "*.xcworkspace" | head -n 1)
+          SCHEME_NAME=$(basename "$WORKSPACE_PATH" .xcworkspace)
+          xcode-project build-ipa \
+            --workspace "$WORKSPACE_PATH" \
+            --scheme "$SCHEME_NAME" \
+            --config Debug \
+            --ipa-directory "$CM_BUILD_DIR/build/ios/ipa" \
+            --archive-directory "$CM_BUILD_DIR/build/ios/xcarchive"
+    artifacts:
+      - build/ios/ipa/*.ipa
+      - $HOME/Library/Developer/Xcode/DerivedData/**/Build/**/*.dSYM
+
+  ios-preview:
+    name: Workflow C — iOS Preview IPA (Internal Ad-Hoc Distribution)
+    max_build_duration: 90
+    instance_type: mac_mini_m2
+    integrations:
+      app_store_connect: livetiktok_app_store_connect
+    environment:
+      node: 24.14.1
+      xcode: latest
+      cocoapods: default
+      ios_signing:
+        distribution_type: ad_hoc
+        bundle_identifier: com.livetiktok.app
+      vars:
+        BUNDLE_ID: "com.livetiktok.app"
+      groups:
+        - livetiktok_mobile_env
+    scripts:
+      - name: Install monorepo dependencies from root
+        script: |
+          node -v
+          xcodebuild -version
+          npm ci
+      - name: Run TypeScript typecheck (shared packages & mobile)
+        script: |
+          npm --workspace=@tiktok-live/shared-types run typecheck
+          npm --workspace=@tiktok-live/media-protocol run typecheck
+          npm --workspace=@tiktok-live/mobile run typecheck
+      - name: Expo Prebuild (iOS)
+        script: |
+          CI=1 npx --workspace=@tiktok-live/mobile expo prebuild --platform ios --clean --no-install
+      - name: Verify iOS permissions & install CocoaPods (JitsiWebRTC)
+        script: |
+          PLIST_PATH=$(find apps/mobile/ios -maxdepth 2 -name "Info.plist" ! -path "*Tests*" | head -n 1)
+          echo "Inspecting Info.plist at $PLIST_PATH"
+          grep -q "NSCameraUsageDescription" "$PLIST_PATH"
+          grep -q "NSMicrophoneUsageDescription" "$PLIST_PATH"
+          grep -q "UIBackgroundModes" "$PLIST_PATH"
+          cd "$CM_BUILD_DIR/apps/mobile/ios"
+          pod install --repo-update
+          grep -q "JitsiWebRTC" Podfile.lock
+      - name: Set up iOS Ad-Hoc keychain & provisioning profiles
+        script: |
+          keychain initialize
+          app-store-connect fetch-signing-files "$BUNDLE_ID" --type IOS_APP_ADHOC --create
+          keychain add-certificates
+          xcode-project use-profiles --project "$CM_BUILD_DIR/apps/mobile/ios/"*.xcodeproj
+      - name: Build iOS Preview IPA (Release)
+        script: |
+          WORKSPACE_PATH=$(find "$CM_BUILD_DIR/apps/mobile/ios" -maxdepth 1 -name "*.xcworkspace" | head -n 1)
+          SCHEME_NAME=$(basename "$WORKSPACE_PATH" .xcworkspace)
+          xcode-project build-ipa \
+            --workspace "$WORKSPACE_PATH" \
+            --scheme "$SCHEME_NAME" \
+            --config Release \
+            --ipa-directory "$CM_BUILD_DIR/build/ios/ipa" \
+            --archive-directory "$CM_BUILD_DIR/build/ios/xcarchive"
+    artifacts:
+      - build/ios/ipa/*.ipa
+      - $HOME/Library/Developer/Xcode/DerivedData/**/Build/**/*.dSYM
+
+  ios-production:
+    name: Workflow D — iOS Production IPA (App Store / TestFlight)
+    max_build_duration: 90
+    instance_type: mac_mini_m2
+    integrations:
+      app_store_connect: livetiktok_app_store_connect
+    environment:
+      node: 24.14.1
+      xcode: latest
+      cocoapods: default
+      ios_signing:
+        distribution_type: app_store
+        bundle_identifier: com.livetiktok.app
+      vars:
+        BUNDLE_ID: "com.livetiktok.app"
+        # Optional: set APP_STORE_APP_ID in livetiktok_mobile_env to auto-increment build number from TestFlight
+      groups:
+        - livetiktok_mobile_env
+    scripts:
+      - name: Install monorepo dependencies from root
+        script: |
+          node -v
+          xcodebuild -version
+          npm ci
+      - name: Run TypeScript typecheck (shared packages & mobile)
+        script: |
+          npm --workspace=@tiktok-live/shared-types run typecheck
+          npm --workspace=@tiktok-live/media-protocol run typecheck
+          npm --workspace=@tiktok-live/mobile run typecheck
+      - name: Expo Prebuild (iOS)
+        script: |
+          CI=1 npx --workspace=@tiktok-live/mobile expo prebuild --platform ios --clean --no-install
+      - name: Verify iOS permissions & install CocoaPods (JitsiWebRTC)
+        script: |
+          PLIST_PATH=$(find apps/mobile/ios -maxdepth 2 -name "Info.plist" ! -path "*Tests*" | head -n 1)
+          echo "Inspecting Info.plist at $PLIST_PATH"
+          grep -q "NSCameraUsageDescription" "$PLIST_PATH"
+          grep -q "NSMicrophoneUsageDescription" "$PLIST_PATH"
+          grep -q "UIBackgroundModes" "$PLIST_PATH"
+          cd "$CM_BUILD_DIR/apps/mobile/ios"
+          pod install --repo-update
+          grep -q "JitsiWebRTC" Podfile.lock
+      - name: Increment iOS build number if APP_STORE_APP_ID is configured
+        script: |
+          if [ -n "$APP_STORE_APP_ID" ]; then
+            cd "$CM_BUILD_DIR/apps/mobile/ios"
+            LATEST=$(app-store-connect get-latest-testflight-build-number "$APP_STORE_APP_ID" || echo "0")
+            agvtool new-version -all $((LATEST + 1))
+          else
+            echo "APP_STORE_APP_ID not set; keeping CFBundleVersion from Expo Prebuild."
+          fi
+      - name: Set up iOS App Store keychain & provisioning profiles
+        script: |
+          keychain initialize
+          app-store-connect fetch-signing-files "$BUNDLE_ID" --type IOS_APP_STORE --create
+          keychain add-certificates
+          xcode-project use-profiles --project "$CM_BUILD_DIR/apps/mobile/ios/"*.xcodeproj
+      - name: Build iOS Production Archive & IPA
+        script: |
+          WORKSPACE_PATH=$(find "$CM_BUILD_DIR/apps/mobile/ios" -maxdepth 1 -name "*.xcworkspace" | head -n 1)
+          SCHEME_NAME=$(basename "$WORKSPACE_PATH" .xcworkspace)
+          xcode-project build-ipa \
+            --workspace "$WORKSPACE_PATH" \
+            --scheme "$SCHEME_NAME" \
+            --config Release \
+            --ipa-directory "$CM_BUILD_DIR/build/ios/ipa" \
+            --archive-directory "$CM_BUILD_DIR/build/ios/xcarchive"
+    artifacts:
+      - build/ios/ipa/*.ipa
+      - build/ios/xcarchive/*.xcarchive
+      - $HOME/Library/Developer/Xcode/DerivedData/**/Build/**/*.dSYM
+    # TestFlight / App Store Connect publishing template (enable only when ready to submit):
+    # publishing:
+    #   app_store_connect:
+    #     auth: integration
+    #     submit_to_testflight: true
+    #     submit_to_app_store: false
